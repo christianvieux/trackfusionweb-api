@@ -3,7 +3,7 @@ import os
 import sys
 
 import librosa
-import numpy as np
+from analysis_features import estimate_tempo
 
 
 def analyze_bpm(file_path, min_bpm=50, max_bpm=200):
@@ -14,12 +14,7 @@ def analyze_bpm(file_path, min_bpm=50, max_bpm=200):
     audio, sample_rate = librosa.load(
         file_path, sr=int(target_rate) if target_rate else None, mono=True
     )
-    tempo, _ = librosa.beat.beat_track(
-        y=audio,
-        sr=sample_rate,
-        start_bpm=(min_bpm + max_bpm) / 2,
-    )
-    detected_bpm = float(np.asarray(tempo).reshape(-1)[0])
+    detected_bpm = estimate_tempo(audio, sample_rate, (min_bpm + max_bpm) / 2)
 
     octave_candidates = [
         detected_bpm * (2 ** octave)

@@ -71,7 +71,7 @@ test("creates browser-compatible signed URLs without evaluating AWS SSO", async 
   expect(signedUrl.pathname).toContain("/trackfusionweb-local/uploads/42/");
   expect(signedUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]+$/);
   expect(signedUrl.searchParams.has("x-amz-checksum-crc32")).toBe(false);
-  expect(result.key).toMatch(/^uploads\/42\/\d+-demo_track\.mp3$/);
+  expect(result.key).toMatch(/^uploads\/42\/[a-f0-9-]{36}-demo_track\.mp3$/);
   expect(result.publicUrl).toBe(result.key);
 });
 
@@ -103,18 +103,17 @@ test("stores normalized track covers with a WebP content type", async () => {
   const service = new S3Service(localEnvironment);
   const uploadFile = jest
     .spyOn(service, "uploadFile")
-    .mockResolvedValue("covers/42/7-123-cover.webp");
-  jest.spyOn(Date, "now").mockReturnValue(123);
+    .mockResolvedValue("covers/42/7-cover.webp");
 
   await expect(
     service.uploadProcessedCover("/tmp/cover.webp", 42, 7),
   ).resolves.toEqual({
-    key: "covers/42/7-123-cover.webp",
-    url: "covers/42/7-123-cover.webp",
+    key: "covers/42/7-cover.webp",
+    url: "covers/42/7-cover.webp",
   });
   expect(uploadFile).toHaveBeenCalledWith(
     "/tmp/cover.webp",
-    "covers/42/7-123-cover.webp",
+    "covers/42/7-cover.webp",
     "image/webp",
   );
 });

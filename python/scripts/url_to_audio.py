@@ -4,32 +4,14 @@ import yt_dlp
 import traceback
 import os
 import json
-import tempfile
 import urllib.parse
-import time
 
 def sanitize_filename(filename):
     sanitized_filename = urllib.parse.quote(filename)
     return sanitized_filename
 
-def cleanup_temp_dir(directory, age_threshold=3600):
-    current_time = time.time()
-    for filename in os.listdir(directory):
-        file_path = os.path.join(directory, filename)
-        if os.path.isfile(file_path):
-            file_age = current_time - os.path.getmtime(file_path)
-            if file_age > age_threshold:
-                try:
-                    os.remove(file_path)
-                except Exception as e:
-                    print(f"Failed to remove file: {file_path}, error: {e}", file=sys.stderr)
-
-def download_audio(url, format):
-    output_dir = tempfile.gettempdir()
-    cleanup_temp_dir(output_dir)
-
+def download_audio(url, format, output_dir):
     proxy_url = os.getenv('YT_DLP_PROXY_URL')
-    print(f"PROXY URL ISSSSSSS: {proxy_url}", file=sys.stdout)
 
     def progress_hook(d):
         if d['status'] == 'downloading':
@@ -45,6 +27,7 @@ def download_audio(url, format):
         }],
         'outtmpl': os.path.join(output_dir, '%(title)s.%(ext)s'),
         'noplaylist': True,
+        'cachedir': False,
         'progress_hooks': [progress_hook],
     }
 
@@ -52,7 +35,6 @@ def download_audio(url, format):
         if proxy_url:
             encoded_proxy_url = urllib.parse.quote(proxy_url, safe=":/@?")
             ydl_opts['proxy'] = encoded_proxy_url
-            print(f"Attempting download with proxy: {encoded_proxy_url}", file=sys.stdout)
             
         with yt_dlp.YoutubeDL(ydl_opts) as ydl: 
             info = ydl.extract_info(url, download=True)
@@ -75,7 +57,7 @@ def download_audio(url, format):
             os.rename(expected_file_path, sanitized_file_path)
 
             # Create a temporary file for the result
-            result_file = os.path.join(output_dir, f"result_{int(time.time())}.json")
+            result_file = os.path.join(output_dir, "result.json")
             result = {
                 "title": info.get("title"),
                 "file_path": sanitized_file_path,
@@ -100,4 +82,4 @@ def download_audio(url, format):
 if __name__ == "__main__":
     url = sys.argv[1]
     format = sys.argv[2]
-    download_audio(url, format)
+    download_audio(url, format, sys.argv[3])

@@ -1,7 +1,7 @@
 import { queryToDatabase } from '../services/dbService.js';
 import NodeCache from 'node-cache';
 import { s3Service } from '../services/s3Service.js';
-import { authorizeTrackArtwork, authorizeTrackArtworkList } from '../services/mediaUrlService.js';
+import { authorizeTrackArtworkList } from '../services/mediaUrlService.js';
 import { getTrackCollectionPage } from '../services/trackCollectionService.js';
 const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
 
@@ -14,29 +14,9 @@ function toMetadataArray(value) {
 }
 
 
-// Update track on database
-export async function updateTrackOnDatabase(trackId, properties) {
-  // Construct the SET clause of the SQL query based on the properties of the object
-  const setClause = Object.keys(properties)
-    .map((key, index) => `${key} = $${index + 1}`)
-    .join(', ');
-  // Create the values array for the query
-  const values = [...Object.values(properties), trackId];
-  // Construct the SQL query with dynamic SET clause
-  const query = `UPDATE tracks SET ${setClause}, updated_at = CURRENT_TIMESTAMP WHERE id = $${values.length} RETURNING *`;
-
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
-}
-
-
 // Create a new track
-export async function uploadTrackToDatabase(trackData) {
-  const query = `
+export async function uploadTrackToDatabase(trackData, query = queryToDatabase) {
+  const statement = `
     INSERT INTO tracks (name, artist, description, is_private, category, genre, mood, length, bpm, image_url, creator_id, sound_type, url)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
     RETURNING *
@@ -56,14 +36,9 @@ export async function uploadTrackToDatabase(trackData) {
     trackData.sound_type,
     trackData.url,
   ];
-  try {
-    const result = await queryToDatabase(query, values);
-    return authorizeTrackArtwork(result.rows[0]);
-  } catch (error) {
-    console.error('Error creating track:', error);
-    throw new Error('Failed to create track');
-  }
-};
+  const result = await query(statement, values);
+  return result.rows[0];
+}
 
 // Get a track by ID
 export async function getTrack(trackId) {

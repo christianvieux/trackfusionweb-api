@@ -1,11 +1,12 @@
-// services/uploadQueue.js
+// Bull workers that validate staged media and commit its durable references.
 import path from "path";
-import Queue from 'bull';
+import { createQueue } from "./createQueue.js";
 import { audioService } from "../services/audioService.js";
 import { imageService } from "../services/imageService.js";
 import { s3Service } from "../services/s3Service.js";
-import { deleteTrackFromDatabase, uploadTrackToDatabase, updateTrackOnDatabase } from "../controllers/trackController.js";
-import { updateUserOnDatabase, getUserById } from '../controllers/userController.js';
+import { uploadTrackToDatabase } from "../controllers/trackController.js";
+import { queryToDatabase, withTransaction } from "../services/dbService.js";
+import { getUserById } from '../controllers/userController.js';
 import { cleanupFiles } from '../utils/cleanup.js';
 import { isFinalJobAttempt } from './uploadJobPolicy.js';
 import { getUploadConstraints } from '../utils/uploadConstraints.js';
@@ -13,15 +14,12 @@ import { safeUploadFailure } from '../utils/trackUploadRequest.js';
 import { logDiagnostic } from '../utils/apiErrors.js';
 
 
-const trackUploadQueue = new Queue('file-processing', process.env.REDIS_URL);
-const profilePictureUploadQueue = new Queue('profile-picture-processing', process.env.REDIS_URL);
+const trackUploadQueue = createQueue("file-processing");
+const profilePictureUploadQueue = createQueue("profile-picture-processing");
 
 
 trackUploadQueue.process("track", async (job) => {
   const tempFiles = [];
-  let uploadedTrack;
-  let finalizedTrack;
-  let finalizedCover;
   let processedCoverPath;
   let completed = false;
   let shouldCleanupStaging = false;
@@ -40,7 +38,27 @@ trackUploadQueue.process("track", async (job) => {
     referenceId,
   } = job.data;
 
+  const finalKey = s3Service.finalUploadKey(trackUrl.key, userId, "TRACK", job.id);
+  const findTrack = async (query) => {
+    const { rows } = await query(
+      "SELECT * FROM tracks WHERE creator_id = $1 AND url = $2",
+      [userId, finalKey],
+    );
+    return rows[0];
+  };
+
+  const resultFor = async (track) => ({
+    ...track,
+    image_url: track.image_url ? await s3Service.generateSecureUrl(track.image_url) : null,
+  });
+
   try {
+    const existing = await findTrack(queryToDatabase);
+    if (existing) {
+      completed = true;
+      await job.progress("Upload complete!");
+      return await resultFor(existing);
+    }
     const constraints = getUploadConstraints();
     const [trackMetadata, imageMetadata] = await Promise.all([
       s3Service.getMetadata(trackUrl.key),
@@ -58,26 +76,25 @@ trackUploadQueue.process("track", async (job) => {
     }
 
     // Download track file from S3
-    job.progress("Downloading track file...");
+    await job.progress("Downloading track file...");
     const trackDownloadResult = await s3Service.downloadToTemp(trackUrl.key);
     tempFiles.push(trackDownloadResult.filePath);
 
     // Check if audio is valid
-    job.progress("Validating audio...");
+    await job.progress("Validating audio...");
     const validation = await audioService.validateAudio(trackDownloadResult.filePath);
     if (!validation.isValid) {
       throw new Error(validation.error);
     }
 
     // Download image file from s3 (if provided)
-    job.progress("Downloading artwork...");
+    await job.progress("Downloading artwork...");
     if (imageUrl) {
-      let imageDownloadResult = null;
-      imageDownloadResult = await s3Service.downloadToTemp(imageUrl.key)
-      tempFiles.push(imageDownloadResult?.filePath);
+      const imageDownloadResult = await s3Service.downloadToTemp(imageUrl.key);
+      tempFiles.push(imageDownloadResult.filePath);
 
       // Check if image is valid
-      job.progress("Validating image...");
+      await job.progress("Validating image...");
       const validation = await imageService.validateImage(imageDownloadResult.filePath);
       if (!validation.isValid) {
         throw new Error(validation.error);
@@ -94,15 +111,9 @@ trackUploadQueue.process("track", async (job) => {
       );
     }
 
-    // Analyze the audio file
-    job.progress("Analyzing audio...");
-    const metadata = await audioService.analyzeFile(tempFiles[0]);
-    const normalizedMetadata = audioService.normalizeMetadata(
-      metadata,
-      tempFiles[0]
-    );
+    const normalizedMetadata = validation.metadata;
 
-    job.progress("Processing metadata...");
+    await job.progress("Processing metadata...");
 
     // Format genre and mood arrays
     const formattedGenre = Array.isArray(genre) ? genre.join(",") : genre;
@@ -121,64 +132,38 @@ trackUploadQueue.process("track", async (job) => {
       bpm: bpm || null,
       creator_id: userId,
       sound_type: normalizedMetadata.format || "unknown",
-      url: trackUrl.key,
-      image_url: imageUrl?.key,
     };
 
-    job.progress("Saving to database...");
-    // Create database record
-    uploadedTrack = await uploadTrackToDatabase(enrichedTrackData);
+    await job.progress("Finalizing upload...");
+    // The stable object name identifies the committed row after a Bull stall.
+    // Serialize finalization even if a worker loses its lock during a copy.
+    const uploadedTrack = await withTransaction(async (query) => {
+      await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [finalKey]);
+      const existing = await findTrack(query);
+      if (existing) return existing;
 
-    
-    // Move the track file to its final location
-    job.progress("Finalizing upload...");
-    try {
-      if (imageUrl) {
-        finalizedCover = await s3Service.uploadProcessedCover(
-          processedCoverPath,
-          userId,
-          uploadedTrack.id
-        );
-      }
-      finalizedTrack = await s3Service.finalizeTrackUpload(
-        trackUrl.key,
-        userId,
-        uploadedTrack.id
-      );
-      await updateTrackOnDatabase(uploadedTrack.id, {
-        url: finalizedTrack.url,
-        image_url: finalizedCover?.url || null,
-      });
-    } catch (moveError) {
-      console.error('Failed to move files to final location:', moveError);
-      throw new Error(`File movement failed: ${moveError.message}`);
-    }
-
-    job.progress("Upload complete!");
+      const cover = imageUrl
+        ? await s3Service.uploadProcessedCover(processedCoverPath, userId, job.id)
+        : null;
+      await s3Service.finalizeTrackUpload(trackUrl.key, userId, job.id);
+      return uploadTrackToDatabase({
+        ...enrichedTrackData,
+        url: finalKey,
+        image_url: cover?.url || null,
+      }, query);
+    });
 
     completed = true;
-    return {
-      ...uploadedTrack,
-      url: finalizedTrack.url,
-      image_url: finalizedCover
-        ? await s3Service.generateSecureUrl(finalizedCover.key)
-        : null,
-    };
+    await job.progress("Upload complete!");
+    return await resultFor(uploadedTrack);
   } catch (error) {
     const failure = safeUploadFailure(error.message);
-    shouldCleanupStaging = failure.permanent;
+    shouldCleanupStaging ||= failure.permanent;
     if (failure.permanent) job.discard();
     await job.update({
       ...job.data,
       failure: { code: failure.code, error: failure.error },
     }).catch(() => {});
-    if (uploadedTrack) {
-      await deleteTrackFromDatabase(uploadedTrack.id).catch(() => {});
-    }
-    await Promise.allSettled([
-      finalizedTrack?.key ? s3Service.deleteFile(finalizedTrack.key) : null,
-      finalizedCover?.key ? s3Service.deleteFile(finalizedCover.key) : null,
-    ]);
     logDiagnostic(error, {
       code: failure.code,
       referenceId,
@@ -203,11 +188,28 @@ trackUploadQueue.process("track", async (job) => {
 profilePictureUploadQueue.process("profile-picture", async (job) => {
   const { userId, imageUrl, referenceId } = job.data;
   const tempFiles = [];
-  let finalizedImage;
   let completed = false;
   let shouldCleanupStaging = false;
 
+  const finalKey = s3Service.finalUploadKey(imageUrl.key, userId, "PROFILE_PICTURE");
   try {
+    const user = await getUserById(userId);
+    if (!user) throw new Error("Upload user no longer exists");
+    if (user.profile_picture_url === finalKey) {
+      completed = true;
+      await job.progress("Upload complete!");
+      return await s3Service.generateSecureUrl(finalKey);
+    }
+    if (!Object.hasOwn(job.data, "previousProfilePicture")) {
+      await job.update({ ...job.data, previousProfilePicture: user.profile_picture_url });
+    }
+    const previous = job.data.previousProfilePicture;
+    if (user.profile_picture_url !== previous) {
+      job.discard();
+      shouldCleanupStaging = true;
+      throw new Error("Profile picture was replaced by a newer upload");
+    }
+
     const constraints = getUploadConstraints().image;
     const metadata = await s3Service.getMetadata(imageUrl.key);
     if (!metadata.exists) throw new Error('Upload image file not found');
@@ -217,51 +219,51 @@ profilePictureUploadQueue.process("profile-picture", async (job) => {
     }
 
     // Download image file from s3
-    job.progress("Downloading image file...");
+    await job.progress("Downloading image file...");
     const { filePath } = await s3Service.downloadToTemp(imageUrl.key);
     tempFiles.push(filePath);
 
     // Validate and process the image
-    job.progress("Processing image...");
+    await job.progress("Processing image...");
     const { isValid, error } = await imageService.validateImage(filePath);
     if (!isValid) {
       throw new Error(error);
     }
     // Move the image file to its final location
-    job.progress("Finalizing upload...");
-    finalizedImage = await s3Service.finalizeProfilePictureUpload(
-      imageUrl.key,
-      userId
+    await job.progress("Finalizing upload...");
+    await s3Service.finalizeProfilePictureUpload(imageUrl.key, userId);
+    const signedUrl = await s3Service.generateSecureUrl(finalKey);
+
+    // Match the reference observed on the first attempt. A retry must not
+    // replace a profile picture already committed by a different upload.
+    const updated = await queryToDatabase(
+      `UPDATE users SET profile_picture_url = $2
+       WHERE id = $1 AND profile_picture_url IS NOT DISTINCT FROM $3`,
+      [userId, finalKey, previous],
     );
-
-    // Commit the new reference before best-effort cleanup of the old object.
-    const userInfo = await getUserById(userId);
-    const oldProfilePictureUrl = userInfo.profile_picture_url;
-    await updateUserOnDatabase(userId, { profile_picture_url: finalizedImage.url });
-
-    if (oldProfilePictureUrl) {
-      const oldKey = s3Service.getKeyFromPublicUrl(oldProfilePictureUrl);
-      await s3Service.deleteFile(oldKey).catch((error) => {
-        console.error("Unable to delete previous profile picture", {
-          code: error.code || "STORAGE_DELETE_FAILED",
-        });
-      });
+    if (!updated.rowCount && (await getUserById(userId))?.profile_picture_url !== finalKey) {
+      job.discard();
+      shouldCleanupStaging = true;
+      throw new Error("Profile picture was replaced by a newer upload");
     }
 
-    job.progress("Upload complete!");
     completed = true;
-    return s3Service.generateSecureUrl(finalizedImage.key);
+    if (previous && updated.rowCount) {
+      const oldKey = s3Service.getKeyFromPublicUrl(previous);
+      await s3Service.deleteFile(oldKey).catch(() => {
+        console.error("Unable to delete previous profile picture");
+      });
+    }
+    await job.progress("Upload complete!");
+    return signedUrl;
   } catch (error) {
     const failure = safeUploadFailure(error.message);
-    shouldCleanupStaging = failure.permanent;
+    shouldCleanupStaging ||= failure.permanent;
     if (failure.permanent) job.discard();
     await job.update({
       ...job.data,
       failure: { code: failure.code, error: failure.error },
     }).catch(() => {});
-    if (finalizedImage?.key) {
-      await s3Service.deleteFile(finalizedImage.key).catch(() => {});
-    }
     logDiagnostic(error, {
       code: failure.code,
       referenceId,

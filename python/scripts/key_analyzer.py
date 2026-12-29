@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 
 import librosa
@@ -11,7 +12,10 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 
 
 def analyze_key(file_path):
-    audio, sample_rate = librosa.load(file_path, sr=None, mono=True)
+    target_rate = os.getenv("AUDIO_ANALYSIS_SAMPLE_RATE")
+    audio, sample_rate = librosa.load(
+        file_path, sr=int(target_rate) if target_rate else None, mono=True
+    )
     chroma = librosa.feature.chroma_cqt(y=audio, sr=sample_rate)
     pitch_profile = chroma.mean(axis=1)
 

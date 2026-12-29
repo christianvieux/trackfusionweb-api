@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 
 import librosa
@@ -9,7 +10,10 @@ def analyze_bpm(file_path, min_bpm=50, max_bpm=200):
     if min_bpm <= 0 or max_bpm <= min_bpm:
         raise ValueError("BPM range must contain positive values with min below max")
 
-    audio, sample_rate = librosa.load(file_path, sr=None, mono=True)
+    target_rate = os.getenv("AUDIO_ANALYSIS_SAMPLE_RATE")
+    audio, sample_rate = librosa.load(
+        file_path, sr=int(target_rate) if target_rate else None, mono=True
+    )
     tempo, _ = librosa.beat.beat_track(
         y=audio,
         sr=sample_rate,

@@ -307,3 +307,10 @@ test.each([
     `postgresql://trackfusionweb:password@${host}:5432/trackfusionweb_db?${query}`;
   expect(() => validateEnvironment()).toThrow(/DATABASE_URL/);
 });
+
+test("allows hosts to opt into a lower analysis sample rate", () => {
+  process.env.AUDIO_ANALYSIS_SAMPLE_RATE = "22050";
+  expect(validateEnvironment()).toEqual({ port: 8081 });
+  process.env.AUDIO_ANALYSIS_SAMPLE_RATE = "8000";
+  expect(() => validateEnvironment()).toThrow(/AUDIO_ANALYSIS_SAMPLE_RATE/);
+});

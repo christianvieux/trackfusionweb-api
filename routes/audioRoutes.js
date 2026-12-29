@@ -4,6 +4,7 @@ import { audioAnalysisQueue, audioQueue } from '../queue/audioQueue.js';
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { analyzeAudioSchema } from "../utils/audioAnalysisRequest.js";
 import { withActiveJobRetention } from "../queue/jobRetention.js";
+import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
 
 const router = express.Router();
 router.use(authenticateToken);
@@ -62,10 +63,9 @@ router.get('/download/:jobId', async (req, res) => {
   if (job.returnvalue && job.returnvalue.file_path) {
     const filePath = job.returnvalue.file_path;
     res.download(filePath, path.basename(filePath), (err) => {
-      if (err) {
-        console.error('Error downloading file:', err);
-        res.status(500).send({ error: 'Failed to download file' });
-      }
+      if (!err) return;
+      if (res.headersSent) return res.destroy(err);
+      res.status(err.code === "ENOENT" ? 404 : 500).send({ error: "Failed to download file" });
     });
   } else {
     res.status(404).send({ error: 'File not found' });
@@ -85,6 +85,7 @@ router.post("/analyze", async (req, res) => {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 
+    const { jobId } = buildUploadJobOptions("analysis", req.user.id, `${trackUrl.key}\0${bpmRange}`);
     // Add to analysis queue
     const job = await audioAnalysisQueue.add(
       {
@@ -92,7 +93,7 @@ router.post("/analyze", async (req, res) => {
         trackUrl,
         bpmRange,
       },
-      withActiveJobRetention(),
+      withActiveJobRetention({ jobId, attempts: 2, backoff: 1000 }),
     );
 
     res.status(202).json({ 

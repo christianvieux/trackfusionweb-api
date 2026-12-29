@@ -1,6 +1,8 @@
 import sharp from "sharp";
 import dotenv from "dotenv";
 import { execFileSync } from "child_process";
+import http from "node:http";
+import https from "node:https";
 import {
   mkdtempSync,
   readFileSync,
@@ -287,6 +289,38 @@ const artworkUpload = await createUpload(
   "image/png",
   boundaryArtwork,
 );
+const interruptedAudio = createWavBuffer();
+const interruptedUpload = await apiRequest("/aws/presigned-url", {
+  method: "POST",
+  body: {
+    fileName: "interrupted.wav",
+    type: "track",
+    contentType: "audio/wav",
+    size: interruptedAudio.length,
+  },
+});
+const interruptedUrl = new URL(interruptedUpload.payload.uploadUrl);
+const transport = interruptedUrl.protocol === "https:" ? https : http;
+await new Promise((resolve, reject) => {
+  const aborted = new Error("Fixture interrupted the PUT");
+  const put = transport.request(interruptedUrl, {
+    method: "PUT",
+    headers: { "content-type": "audio/wav", "content-length": interruptedAudio.length },
+  }, (response) => {
+    response.resume();
+    reject(new Error("Storage responded before the interrupted PUT was aborted"));
+  });
+  put.on("error", (error) => error === aborted ? resolve() : reject(error));
+  put.write(interruptedAudio.subarray(0, 44), () => put.destroy(aborted));
+});
+const interrupted = await rawApiRequest("/upload/track", {
+  method: "POST",
+  body: { name: "Interrupted PUT", trackUrl: { key: interruptedUpload.payload.key } },
+});
+if (interrupted.response.status !== 400 || interrupted.payload.error?.code !== "UPLOAD_EXPIRED") {
+  throw new Error("Interrupted direct upload was accepted for finalization");
+}
+
 const wavUpload = await createUpload(
   "vérification space.wav",
   "audio/wav",
@@ -305,6 +339,13 @@ const trackJob = await apiRequest("/upload/track", {
   },
 });
 const track = await waitForUpload(`/upload/track-status/${trackJob.payload.jobId}`);
+const duplicate = await apiRequest("/upload/track", {
+  method: "POST",
+  body: { trackUrl: wavUpload, name: "Duplicate upload" },
+});
+if (duplicate.response.status !== 202 || duplicate.payload.jobId !== trackJob.payload.jobId) {
+  throw new Error("Resubmission after finalization did not return the existing job");
+}
 const playback = await apiRequest(`/tracks/${track.id}/authorized-url`);
 const audioResponse = await fetch(playback.payload.url);
 if (!audioResponse.ok || (await audioResponse.arrayBuffer()).byteLength < 44) {

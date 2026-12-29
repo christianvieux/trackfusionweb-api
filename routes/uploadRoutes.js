@@ -24,8 +24,8 @@ function validationField(error) {
   return error?.details?.[0]?.path?.[0] || undefined;
 }
 
-async function validateStoredObject(reference, rules, label) {
-  const metadata = await s3Service.getMetadata(reference.key);
+async function validateStoredObject(reference, rules, label, signal) {
+  const metadata = await s3Service.getMetadata(reference.key, signal);
   if (!metadata.exists) {
     return { code: "UPLOAD_EXPIRED", message: `The ${label} upload expired. Select it and try again.` };
   }
@@ -82,16 +82,21 @@ router.post("/track", authenticateToken, async (req, res) => {
       });
     }
 
+    const options = buildUploadJobOptions("track", userId, trackUrl.key);
+    const existingJob = await trackUploadQueue.getJob(options.jobId);
+    if (existingJob) return res.status(202).json({ jobId: existingJob.id });
+
     const constraints = getUploadConstraints();
+    const signal = AbortSignal.timeout(3500);
     const [trackObjectError, imageObjectError] = await Promise.all([
-      validateStoredObject(trackUrl, constraints.audio, "audio"),
-      imageUrl ? validateStoredObject(imageUrl, constraints.image, "artwork") : null,
+      validateStoredObject(trackUrl, constraints.audio, "audio", signal),
+      imageUrl ? validateStoredObject(imageUrl, constraints.image, "artwork", signal) : null,
     ]);
     const objectError = trackObjectError || imageObjectError;
     if (objectError) {
       await Promise.allSettled([
-        s3Service.deleteFile(trackUrl.key),
-        imageUrl ? s3Service.deleteFile(imageUrl.key) : null,
+        s3Service.deleteFile(trackUrl.key, signal),
+        imageUrl ? s3Service.deleteFile(imageUrl.key, signal) : null,
       ]);
       return sendSafeError(req, res, 400, objectError);
     }
@@ -110,7 +115,7 @@ router.post("/track", authenticateToken, async (req, res) => {
         mood,
         bpm,
         referenceId: req.referenceId,
-      }, buildUploadJobOptions("track", userId, trackUrl.key))
+      }, options)
     ).id;
     // send jobId to client, job started
     res.status(202).json({ jobId });

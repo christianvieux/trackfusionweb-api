@@ -118,6 +118,11 @@ export function validateEnvironment() {
     throw new Error("EMAIL_DELIVERY_TIMEOUT_MS must be between 500 and 10000");
   }
 
+  const analysisRate = process.env.AUDIO_ANALYSIS_SAMPLE_RATE;
+  if (analysisRate && (!/^\d+$/.test(analysisRate) || Number(analysisRate) < 11025 || Number(analysisRate) > 48000)) {
+    throw new Error("AUDIO_ANALYSIS_SAMPLE_RATE must be between 11025 and 48000");
+  }
+
   const frontendUrl = validateUrl("FRONTEND_URL", ["http:", "https:"]);
   const databaseUrl = validateUrl("DATABASE_URL", ["postgres:", "postgresql:"]);
   validateUrl("REDIS_URL", ["redis:", "rediss:"]);

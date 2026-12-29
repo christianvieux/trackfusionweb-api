@@ -171,7 +171,12 @@ email delivery. `EMAIL_DELIVERY_TIMEOUT_MS` can bound the Resend request between
 
 Supply writable scratch for media downloads and the Python analysis cache.
 Size it for concurrent uploads and analysis. `TMPDIR` and `NUMBA_CACHE_DIR` can
-point to a private writable mount. The container handles SIGTERM by closing
+point to a private writable mount. `AUDIO_ANALYSIS_SAMPLE_RATE` can reduce
+analysis memory by resampling to a fixed rate such as 22050 Hz. By default
+the analyzers use the source sample rate. Resampling can change the reported
+BPM or key. Uploaded audio and playback use the original recording.
+
+The container handles SIGTERM by closing
 HTTP and pausing its local Bull workers, then allowing active jobs to finish
 before closing the queues, Redis, and PostgreSQL. Allow 30 seconds for the
 container to stop. Pending or interrupted Bull jobs need Redis state and their

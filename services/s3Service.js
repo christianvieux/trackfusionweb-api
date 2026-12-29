@@ -15,6 +15,8 @@ import { promises as fsPromises } from "fs";
 import os from "os";
 import path from "path";
 import { Readable } from "stream";
+import { pipeline } from "node:stream/promises";
+import { randomUUID } from "node:crypto";
 import { resolveStorageBrowserOrigins } from "../utils/browserOrigins.js";
 
 const FileConfig = {
@@ -179,16 +181,18 @@ export class S3Service {
   async downloadToTemp(key) {
     let tempFilePath = null;
     try {
+      const signal = AbortSignal.timeout(120_000);
       const response = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: signal },
       );
       tempFilePath = path.join(
         os.tmpdir(),
-        `storage_${Date.now()}_${path.basename(key)}`,
+        `storage_${randomUUID()}${path.extname(path.basename(key))}`,
       );
 
       if (response.Body instanceof Readable) {
-        await this._streamToFile(response.Body, tempFilePath);
+        await pipeline(response.Body, createWriteStream(tempFilePath, { mode: 0o600 }), { signal });
       } else {
         await fsPromises.writeFile(
           tempFilePath,
@@ -216,6 +220,7 @@ export class S3Service {
           Body: await fsPromises.readFile(localFilePath),
           ContentType: contentType,
         }),
+        { abortSignal: AbortSignal.timeout(60_000) },
       );
       return this.getPublicUrl(key);
     } catch (error) {
@@ -223,10 +228,11 @@ export class S3Service {
     }
   }
 
-  async deleteFile(key) {
+  async deleteFile(key, signal = AbortSignal.timeout(5000)) {
     try {
       await this.client.send(
         new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: signal },
       );
       return true;
     } catch (error) {
@@ -234,10 +240,11 @@ export class S3Service {
     }
   }
 
-  async getMetadata(key) {
+  async getMetadata(key, signal = AbortSignal.timeout(5000)) {
     try {
       const response = await this.client.send(
         new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: signal },
       );
       return {
         exists: true,
@@ -256,7 +263,7 @@ export class S3Service {
 
   generateKey(folder, userId, fileName) {
     const sanitizedFileName = path.basename(fileName).replace(/[^a-zA-Z0-9.-]/g, "_");
-    return `${folder}/${userId}/${Date.now()}-${sanitizedFileName}`;
+    return `${folder}/${userId}/${randomUUID()}-${sanitizedFileName}`;
   }
 
   async testConnection() {
@@ -306,17 +313,6 @@ export class S3Service {
     }
   }
 
-  async _streamToFile(stream, filePath) {
-    return new Promise((resolve, reject) => {
-      const writeStream = createWriteStream(filePath);
-      stream.pipe(writeStream).on("finish", resolve).on("error", reject);
-      writeStream.on("error", (error) => {
-        stream.destroy();
-        reject(error);
-      });
-    });
-  }
-
   async copyFile(sourceKey, destinationKey) {
     try {
       await this.client.send(
@@ -325,6 +321,7 @@ export class S3Service {
           CopySource: `${this.bucket}/${sourceKey}`,
           Key: destinationKey,
         }),
+        { abortSignal: AbortSignal.timeout(60_000) },
       );
       return this.getPublicUrl(destinationKey);
     } catch (error) {
@@ -332,15 +329,17 @@ export class S3Service {
     }
   }
 
+  finalUploadKey(uploadKey, userId, fileType, fileId = null) {
+    const config = FileConfig[fileType];
+    if (!config) throw new Error(`Unsupported file type: ${fileType}`);
+    return config.generateKey(userId, fileId, uploadKey.split("/").pop());
+  }
+
   async finalizeUpload(uploadKey, userId, fileType, fileId = null) {
     const fileInfo = await this.getMetadata(uploadKey);
     if (!fileInfo.exists) throw new Error("Upload file not found");
 
-    const config = FileConfig[fileType];
-    if (!config) throw new Error(`Unsupported file type: ${fileType}`);
-
-    const fileName = uploadKey.split("/").pop();
-    const destinationKey = config.generateKey(userId, fileId, fileName);
+    const destinationKey = this.finalUploadKey(uploadKey, userId, fileType, fileId);
     // Keep the staging object until the surrounding job commits its database
     // changes. This makes Bull retries durable instead of losing their source.
     const finalReference = await this.copyFile(uploadKey, destinationKey);
@@ -360,7 +359,7 @@ export class S3Service {
   }
 
   async uploadProcessedCover(localFilePath, userId, trackId) {
-    const destinationKey = `covers/${userId}/${trackId}-${Date.now()}-cover.webp`;
+    const destinationKey = `covers/${userId}/${trackId}-cover.webp`;
     const url = await this.uploadFile(localFilePath, destinationKey, "image/webp");
     return { key: destinationKey, url };
   }

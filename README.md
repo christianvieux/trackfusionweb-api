@@ -169,18 +169,40 @@ For a short forwarding deadline, allow time for application work in addition to
 email delivery. `EMAIL_DELIVERY_TIMEOUT_MS` can bound the Resend request between
 500 and 10000 milliseconds. The default is 10000.
 
-Supply writable scratch for media downloads and the Python analysis cache.
-Size it for concurrent uploads and analysis. `TMPDIR` and `NUMBA_CACHE_DIR` can
-point to a private writable mount. `AUDIO_ANALYSIS_SAMPLE_RATE` can reduce
-analysis memory by resampling to a fixed rate such as 22050 Hz. By default
-the analyzers use the source sample rate. Resampling can change the reported
-BPM or key. Uploaded audio and playback use the original recording.
+Supply writable scratch for media downloads and the Python cache. For a
+disk-backed Linux container, set `AUDIO_ANALYSIS_SCRATCH_DIR` to a writable,
+size-limited mount and point `NUMBA_CACHE_DIR` outside its reserved
+`trackfusion-analysis` subdirectory. The API owns that subdirectory, creates
+one workspace per attempt, and reclaims abandoned job directories on startup
+while holding an exclusive `flock`. Allow space for the configured maximum
+audio size, concurrent analysis jobs, and any separately mounted cache or
+upload scratch. Without the setting, analysis uses the OS temporary directory.
+
+`AUDIO_ANALYSIS_CONCURRENCY` defaults to 1. Use 0 to submit and serve status
+without processing analysis. Run one analysis worker instance per hosted
+queue with concurrency 1. The setting is per worker process. Separate upload,
+artwork, and legacy queues can still run while analysis is active.
+
+The analyzers compute spectral features in blocks and keep track-wide tempo,
+tuning, and key statistics. `AUDIO_ANALYSIS_SAMPLE_RATE` optionally resamples
+the signal used for analysis. The default is the source sample rate. Resampling
+can change the reported BPM or key. Uploads and playback use the original audio.
+Run `venv/bin/python python/scripts/test_analysis_features.py` to compare
+blocked features with the whole-file librosa operations on generated test signals.
 
 The container handles SIGTERM by closing
 HTTP and pausing its local Bull workers, then allowing active jobs to finish
 before closing the queues, Redis, and PostgreSQL. Allow 30 seconds for the
 container to stop. Pending or interrupted Bull jobs need Redis state and their
 staging files to recover.
+
+Keep PostgreSQL and Redis volumes separate from the API image and scratch
+directory. Local Compose persists PostgreSQL in `postgres_data` and Redis in
+`redis_data`, with Redis AOF enabled. For a hosted deployment, mount persistent
+storage at the dependency data directories and keep the dependencies running
+independently of API activations. Keep Redis queues and sessions across API
+restarts, use a no-eviction policy, and budget space and memory for AOF rewrites.
+Plan PostgreSQL backups and test restores before moving database ownership.
 
 A gateway can opt into the local queue check with `ENABLE_SHUTDOWN_CHECK=true`.
 Run `/phm-hooks/check-shutdown` as the service user after closing gateway

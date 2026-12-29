@@ -118,6 +118,11 @@ export function validateEnvironment() {
     throw new Error("EMAIL_DELIVERY_TIMEOUT_MS must be between 500 and 10000");
   }
 
+  const analysisConcurrency = process.env.AUDIO_ANALYSIS_CONCURRENCY;
+  if (analysisConcurrency !== undefined && !/^[0-4]$/.test(analysisConcurrency)) {
+    throw new Error("AUDIO_ANALYSIS_CONCURRENCY must be an integer from 0 to 4");
+  }
+
   const analysisRate = process.env.AUDIO_ANALYSIS_SAMPLE_RATE;
   if (analysisRate && (!/^\d+$/.test(analysisRate) || Number(analysisRate) < 11025 || Number(analysisRate) > 48000)) {
     throw new Error("AUDIO_ANALYSIS_SAMPLE_RATE must be between 11025 and 48000");

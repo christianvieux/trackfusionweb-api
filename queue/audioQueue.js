@@ -1,20 +1,17 @@
 // Bull workers for legacy conversion, file cleanup and audio analysis.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import fs from "fs";
 import { createQueue } from "./createQueue.js";
 import dotenv from "dotenv";
-import util from "util";
 import { s3Service } from "../services/s3Service.js";
-import { cleanupFiles } from "../utils/cleanup.js";
+import { analysisScratchLockFd, createAnalysisWorkspace, requireScratchSpace } from "../utils/analysisScratch.js";
 import { audioService } from "../services/audioService.js";
 import { getUploadConstraints } from "../utils/uploadConstraints.js";
 import { isFinalJobAttempt } from "./uploadJobPolicy.js";
-
-const execFileAsync = util.promisify(execFile);
 
 dotenv.config();
 
@@ -147,21 +144,44 @@ cleanupQueue.process(async (job) => {
 });
 
 async function runAnalyzer(stage, args) {
+  const unix = process.platform !== "win32";
+  const lockFd = analysisScratchLockFd();
+  const stdio = ["ignore", "pipe", "ignore"];
+  if (lockFd !== undefined) stdio.push(lockFd);
+  const child = spawn(pythonExecutable, args, { stdio, detached: unix });
+
+  function stopAnalyzer() {
+    if (!child.pid) return;
+    try {
+      process.kill(unix ? -child.pid : child.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") console.error("Unable to stop analyzer process group");
+    }
+  }
+
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    output += chunk;
+    if (output.length > 4096) stopAnalyzer();
+  });
+  const timeout = setTimeout(stopAnalyzer, 180_000).unref();
   try {
-    const { stdout } = await execFileAsync(pythonExecutable, args, {
-      timeout: 180_000,
-      killSignal: "SIGKILL",
-    });
-    return JSON.parse(stdout);
-  } catch (error) {
-    console.error(`Audio ${stage} analysis failed`, { code: error.code, signal: error.signal });
+    const [code, signal] = await once(child, "close");
+    if (code !== 0) {
+      console.error(`Audio ${stage} analyzer exited`, { code, signal });
+      throw new Error("Analyzer exited before producing a result");
+    }
+    return JSON.parse(output);
+  } catch {
     throw new Error(`Audio ${stage} analysis failed`);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-audioAnalysisQueue.process(async (job) => {
+async function processAnalysis(job) {
   const { trackUrl, bpmRange } = job.data;
-  const tempFiles = [];
+  let workspace;
   let completed = Boolean(job.data.analysisResult);
   try {
     if (completed) {
@@ -169,17 +189,19 @@ audioAnalysisQueue.process(async (job) => {
       return job.data.analysisResult;
     }
 
+    const maxBytes = getUploadConstraints().audio.maxBytes;
     const metadata = await s3Service.getMetadata(trackUrl.key);
     if (!metadata.exists || !metadata.contentLength ||
-        metadata.contentLength > getUploadConstraints().audio.maxBytes) {
+        metadata.contentLength > maxBytes) {
       job.discard();
       completed = true;
       throw new Error("Audio upload is missing, empty or exceeds the size limit");
     }
     // Download file from S3
     await job.progress("downloading");
-    const { filePath } = await s3Service.downloadToTemp(trackUrl.key);
-    tempFiles.push(filePath);
+    workspace = await createAnalysisWorkspace();
+    await requireScratchSpace(workspace, metadata.contentLength);
+    const { filePath } = await s3Service.downloadToTemp(trackUrl.key, { directory: workspace, maxBytes });
 
     // Check if audio is valid
     await job.progress("Validating audio...");
@@ -210,10 +232,22 @@ audioAnalysisQueue.process(async (job) => {
     completed = true;
     await job.progress("completed");
     return analysisResult;
+  } catch (error) {
+    if (error.code === "ENOSPC" || error.cause?.code === "ENOSPC") {
+      throw new Error("Analysis workspace is full. Try again later.");
+    }
+    throw error;
   } finally {
-    await cleanupFiles(tempFiles);
+    if (workspace) {
+      await fs.promises.rm(workspace, { recursive: true, force: true }).catch((error) => {
+        console.error("Unable to remove analysis workspace", { code: error.code });
+      });
+    }
     if (completed || isFinalJobAttempt(job)) {
       await s3Service.deleteFile(trackUrl.key).catch(() => {});
     }
   }
-});
+}
+
+const analysisConcurrency = Number(process.env.AUDIO_ANALYSIS_CONCURRENCY ?? 1);
+if (analysisConcurrency > 0) audioAnalysisQueue.process(analysisConcurrency, processAnalysis);

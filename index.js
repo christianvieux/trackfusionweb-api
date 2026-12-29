@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import { validateEnvironment } from "./utils/loadEnv.js";
 
+import { prepareAnalysisScratch } from "./utils/analysisScratch.js";
 import { loadSecretFiles } from "./utils/secretFiles.js";
 import { drainApplication, listenForShutdownChecks } from "./utils/lifecycle.js";
 
@@ -26,6 +27,9 @@ process.on("SIGTERM", terminate);
 async function startServer() {
   loadSecretFiles(["DATABASE_URL", "REDIS_URL", "SESSION_SECRET", "JWT_SECRET", "RESEND_API_KEY"]);
   const { port } = validateEnvironment();
+  if (process.env.AUDIO_ANALYSIS_CONCURRENCY !== "0") {
+    await prepareAnalysisScratch(process.env.AUDIO_ANALYSIS_SCRATCH_DIR);
+  }
 
   const http = (await import("http")).default;
   const express = (await import("express")).default;

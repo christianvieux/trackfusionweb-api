@@ -1,3 +1,7 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
   belongsToUserUpload,
   resolveStorageConfig,
@@ -116,4 +120,20 @@ test("stores normalized track covers with a WebP content type", async () => {
     "covers/42/7-cover.webp",
     "image/webp",
   );
+});
+
+test("stops and removes a staged download that grows past its byte limit", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "bounded-storage-test-"));
+  const service = new S3Service(localEnvironment);
+  jest.spyOn(service.client, "send").mockResolvedValue({
+    Body: Readable.from([Buffer.alloc(4), Buffer.alloc(4)]),
+    ContentLength: 4,
+  });
+  try {
+    await expect(service.downloadToTemp("uploads/42/test.wav", { directory, maxBytes: 5 }))
+      .rejects.toThrow(/file size exceeds/);
+    expect(await readdir(directory)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

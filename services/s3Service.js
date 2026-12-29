@@ -14,7 +14,7 @@ import { createWriteStream } from "fs";
 import { promises as fsPromises } from "fs";
 import os from "os";
 import path from "path";
-import { Readable } from "stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
 import { resolveStorageBrowserOrigins } from "../utils/browserOrigins.js";
@@ -178,7 +178,7 @@ export class S3Service {
     return key;
   }
 
-  async downloadToTemp(key) {
+  async downloadToTemp(key, { directory = os.tmpdir(), maxBytes } = {}) {
     let tempFilePath = null;
     try {
       const signal = AbortSignal.timeout(120_000);
@@ -186,18 +186,28 @@ export class S3Service {
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
         { abortSignal: signal },
       );
-      tempFilePath = path.join(
-        os.tmpdir(),
-        `storage_${randomUUID()}${path.extname(path.basename(key))}`,
-      );
+      tempFilePath = path.join(directory, `storage_${randomUUID()}${path.extname(path.basename(key))}`);
+      const body = response.Body instanceof Readable
+        ? response.Body
+        : Readable.fromWeb(response.Body.transformToWebStream());
 
-      if (response.Body instanceof Readable) {
-        await pipeline(response.Body, createWriteStream(tempFilePath, { mode: 0o600 }), { signal });
+      if (maxBytes && response.ContentLength > maxBytes) {
+        body.destroy();
+        throw new Error("Audio file size exceeds the configured limit");
+      }
+      const destination = createWriteStream(tempFilePath, { mode: 0o600, flags: "wx" });
+      if (maxBytes) {
+        let bytes = 0;
+        const limit = new Transform({
+          transform(chunk, _encoding, done) {
+            bytes += chunk.length;
+            if (bytes > maxBytes) return done(new Error("Audio file size exceeds the configured limit"));
+            done(null, chunk);
+          },
+        });
+        await pipeline(body, limit, destination, { signal });
       } else {
-        await fsPromises.writeFile(
-          tempFilePath,
-          await response.Body.transformToByteArray(),
-        );
+        await pipeline(body, destination, { signal });
       }
 
       return {
@@ -207,7 +217,7 @@ export class S3Service {
       };
     } catch (error) {
       if (tempFilePath) await fsPromises.unlink(tempFilePath).catch(() => {});
-      throw new Error(`Failed to download file: ${error.message}`);
+      throw new Error(`Failed to download file: ${error.message}`, { cause: error });
     }
   }
 

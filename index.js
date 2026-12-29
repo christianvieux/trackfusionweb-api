@@ -1,9 +1,30 @@
 import dotenv from "dotenv";
 import { validateEnvironment } from "./utils/loadEnv.js";
 
+import { loadSecretFiles } from "./utils/secretFiles.js";
+import { drainApplication, listenForShutdownChecks } from "./utils/lifecycle.js";
+
 dotenv.config();
 
+let stopping = false;
+let shutdown;
+function terminate(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`${signal} received, draining requests and workers`);
+  // Leave time for the supervisor to reap any remaining child processes.
+  setTimeout(() => {
+    console.error("Application drain deadline expired");
+    process.exit(1);
+  }, 29_000).unref();
+  shutdown?.();
+}
+
+process.on("SIGINT", terminate);
+process.on("SIGTERM", terminate);
+
 async function startServer() {
+  loadSecretFiles(["DATABASE_URL", "REDIS_URL", "SESSION_SECRET", "JWT_SECRET", "RESEND_API_KEY"]);
   const { port } = validateEnvironment();
 
   const http = (await import("http")).default;
@@ -24,6 +45,7 @@ async function startServer() {
     console.error("Redis client error:", error.message);
   });
   await redisClient.connect();
+  await redisClient.ping();
   console.log("Redis connection verified");
 
   const { corsOptions } = await import("./middlewares/corsOptions.js");
@@ -64,7 +86,29 @@ async function startServer() {
     }),
   );
   app.use(cors(corsOptions));
+  app.use((req, res, next) => {
+    if (stopping) return res.set("Connection", "close").status(503).json({ status: "draining" });
+    next();
+  });
   app.use(requestContext);
+  let healthCheck;
+  let healthCheckedAt = 0;
+  app.get("/health", async (_req, res) => {
+    // Frequent gateway probes share a short-lived result and bypass the API
+    // quota without opening a fresh dependency connection for each request.
+    const now = Date.now();
+    if (!healthCheck || now - healthCheckedAt >= 1000) {
+      healthCheckedAt = now;
+      healthCheck = redisClient.isReady
+        ? Promise.all([
+            databasePool.query({ text: "SELECT 1", query_timeout: 1500 }),
+            redisClient.withCommandOptions({ timeout: 1500 }).ping(),
+          ]).then(() => true, () => false)
+        : Promise.resolve(false);
+    }
+    if ((await healthCheck) && !stopping) return res.status(200).json({ status: "healthy" });
+    res.status(503).json({ status: "unavailable" });
+  });
   app.use(apiLimiter);
   app.use(cookieParser());
   app.use(session({
@@ -77,26 +121,46 @@ async function startServer() {
   app.use(express.json({ limit: requestBodyLimit }));
   app.use(express.urlencoded({ limit: requestBodyLimit, extended: true }));
 
-  app.use("/public", publicRoutes);
-  app.use("/auth", authRoutes);
-  app.use("/users", userRoutes);
-  app.use("/tracks", trackRoutes);
-  app.use("/otp", otpRoutes);
-  app.use("/enums", enumRoutes);
-  app.use("/audio", audioRoutes);
-  app.use("/aws", awsRoutes);
-  app.use("/upload", uploadRoutes);
-  app.use("/feedback", feedbackRoutes);
-
-  app.get("/health", (req, res) => {
-    res.status(200).json({ status: "healthy" });
-  });
+  const routePrefix = process.env.API_BASE_PATH || "";
+  app.use(routePrefix + "/public", publicRoutes);
+  app.use(routePrefix + "/auth", authRoutes);
+  app.use(routePrefix + "/users", userRoutes);
+  app.use(routePrefix + "/tracks", trackRoutes);
+  app.use(routePrefix + "/otp", otpRoutes);
+  app.use(routePrefix + "/enums", enumRoutes);
+  app.use(routePrefix + "/audio", audioRoutes);
+  app.use(routePrefix + "/aws", awsRoutes);
+  app.use(routePrefix + "/upload", uploadRoutes);
+  app.use(routePrefix + "/feedback", feedbackRoutes);
 
   app.use(errorHandler);
 
+  const queues = [
+    audioQueue, cleanupQueue, audioAnalysisQueue, trackUploadQueue, profilePictureUploadQueue,
+  ];
   const server = http.createServer(app);
   server.timeout = 120000;
+  let checkServer;
 
+  shutdown = async () => {
+    try {
+      await drainApplication({ server, checkServer, queues, redisClient, databasePool });
+      console.log("Shutdown complete");
+      process.exit(0);
+    } catch {
+      console.error("Application drain failed");
+      process.exit(1);
+    }
+  };
+
+  if (stopping) return shutdown();
+  await Promise.all(queues.map((queue) => queue.isReady()));
+  if (stopping) return;
+
+  if (process.env.ENABLE_SHUTDOWN_CHECK === "true") {
+    checkServer = await listenForShutdownChecks(port, queues, () => stopping);
+    if (stopping) return;
+  }
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, process.env.HOST, resolve);
@@ -104,40 +168,9 @@ async function startServer() {
 
   console.log(`TrackFusionWeb API listening on http://${process.env.HOST}:${port}`);
   console.log(`Environment: ${process.env.NODE_ENV}`);
-
-  let shuttingDown = false;
-  const shutdown = async (signal) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`${signal} received; shutting down gracefully`);
-
-    await new Promise((resolve) => server.close(resolve));
-    const resources = [
-      audioQueue,
-      cleanupQueue,
-      audioAnalysisQueue,
-      trackUploadQueue,
-      profilePictureUploadQueue,
-    ];
-    await Promise.allSettled([
-      ...resources.map((queue) => queue.close()),
-      redisClient.quit(),
-      databasePool.end(),
-    ]);
-    console.log("Shutdown complete");
-  };
-
-  process.once("SIGINT", () => {
-    shutdown("SIGINT").then(() => process.exit(0));
-  });
-  process.once("SIGTERM", () => {
-    shutdown("SIGTERM").then(() => process.exit(0));
-  });
-
-  return { app, server };
 }
 
 startServer().catch((error) => {
-  console.error("Unable to start TrackFusionWeb API:", error);
+  console.error("Unable to start TrackFusionWeb API:", error.message);
   process.exit(1);
 });

@@ -51,6 +51,7 @@ function configureValidProductionEnvironment() {
 beforeEach(() => {
   process.env = { ...originalEnvironment, ...validEnvironment };
   delete process.env.COOKIE_DOMAIN;
+  delete process.env.PRIVATE_DATABASE_HOST;
 });
 
 afterAll(() => {
@@ -116,7 +117,7 @@ test("requires the production database identity before deployment", () => {
     "postgresql://different-user:password@database.example:5432/other";
 
   expect(() => validateEnvironment()).toThrow(
-    "DATABASE_URL must identify the local trackfusionweb production database",
+    "DATABASE_URL must identify the trackfusionweb production database",
   );
 });
 
@@ -282,4 +283,27 @@ test("prevents production from pointing at a local compatible provider", () => {
   expect(() => validateEnvironment()).toThrow(
     "STORAGE_PROVIDER must be aws-s3 in production",
   );
+});
+
+test("accepts an explicitly configured production database with full TLS verification", () => {
+  configureValidProductionEnvironment();
+  process.env.PRIVATE_DATABASE_HOST = "postgres.internal";
+  process.env.DATABASE_URL =
+    "postgresql://trackfusionweb:password@postgres.internal:5432/trackfusionweb_db?sslmode=verify-full";
+  expect(validateEnvironment()).toEqual({ port: 8081 });
+});
+
+test.each([
+  ["other.internal", "sslmode=verify-full"],
+  ["postgres.internal", ""],
+  ["postgres.internal", "sslmode=require"],
+  ["postgres.internal", "sslmode=verify-full&sslmode=disable"],
+  ["postgres.internal", "sslmode=verify-full&host=other.internal"],
+  ["postgres.internal", "sslmode=verify-full&uselibpqcompat=true"],
+])("rejects an unapproved production database target or TLS override", (host, query) => {
+  configureValidProductionEnvironment();
+  process.env.PRIVATE_DATABASE_HOST = "postgres.internal";
+  process.env.DATABASE_URL =
+    `postgresql://trackfusionweb:password@${host}:5432/trackfusionweb_db?${query}`;
+  expect(() => validateEnvironment()).toThrow(/DATABASE_URL/);
 });

@@ -146,6 +146,44 @@ The API does not have a visual home page. Opening only the API address may show
 `Cannot GET /`; that is normal. Use `/health`, connect the TrackFusionWeb App,
 or request another endpoint.
 
+## Run the container behind a gateway
+
+The image runs as UID and GID 10001. Use `GET /health` for readiness. It returns
+HTTP 200 after PostgreSQL and Redis respond and HTTP 503 when either is
+unavailable. Set `API_BASE_PATH` to a single path segment such as `/app` if the
+gateway retains an API prefix. The health endpoint stays at `/health`.
+
+Configure `DATABASE_URL` and `REDIS_URL` for the service network. For a remote
+production database, set `PRIVATE_DATABASE_HOST` to the exact database hostname
+and include `sslmode=verify-full` in `DATABASE_URL`. Use `sslrootcert` with the path
+to a trusted CA if the database uses a private CA. Production keeps the existing
+database name, role, password, and port requirements. Use `rediss://` when Redis
+requires TLS. Session and Bull connections use the same Redis URL. Retain Redis
+persistence for pending jobs and keep its memory policy from evicting queue state.
+
+The server can read `DATABASE_URL_FILE`, `REDIS_URL_FILE`, `SESSION_SECRET_FILE`,
+`JWT_SECRET_FILE`, and `RESEND_API_KEY_FILE` if the corresponding environment
+variable is unset. Apply the database schema before starting the server. The
+database init and verification commands also accept `DATABASE_URL_FILE`.
+For a short forwarding deadline, allow time for application work in addition to
+email delivery. `EMAIL_DELIVERY_TIMEOUT_MS` can bound the Resend request between
+500 and 10000 milliseconds. The default is 10000.
+
+Supply writable scratch for media downloads and the Python analysis cache.
+Size it for concurrent uploads and analysis. `TMPDIR` and `NUMBA_CACHE_DIR` can
+point to a private writable mount. The container handles SIGTERM by closing
+HTTP and pausing its local Bull workers, then allowing active jobs to finish
+before closing the queues, Redis, and PostgreSQL. Allow 30 seconds for the
+container to stop. Pending or interrupted Bull jobs need Redis state and their
+staging files to recover.
+
+A gateway can opt into the local queue check with `ENABLE_SHUTDOWN_CHECK=true`.
+Run `/phm-hooks/check-shutdown` as the service user after closing gateway
+admission. It returns 0 for empty queues, 10 for pending or active work, and
+1 when it cannot check. Direct uploads go to object storage independently of
+the API. Cleanup for staging objects that never reach a worker belongs in the
+object store, with expiry longer than the upload URL and queue recovery window.
+
 ## Local URLs and configuration
 
 The addresses in this table assume `.env` still has its example values.

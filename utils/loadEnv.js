@@ -109,6 +109,15 @@ export function validateEnvironment() {
     }
   }
 
+  if (process.env.API_BASE_PATH && !/^\/[a-z0-9-]+$/.test(process.env.API_BASE_PATH)) {
+    throw new Error("API_BASE_PATH must be a single lowercase URL path segment");
+  }
+
+  const emailTimeout = process.env.EMAIL_DELIVERY_TIMEOUT_MS;
+  if (emailTimeout && (!/^\d+$/.test(emailTimeout) || Number(emailTimeout) < 500 || Number(emailTimeout) > 10000)) {
+    throw new Error("EMAIL_DELIVERY_TIMEOUT_MS must be between 500 and 10000");
+  }
+
   const frontendUrl = validateUrl("FRONTEND_URL", ["http:", "https:"]);
   const databaseUrl = validateUrl("DATABASE_URL", ["postgres:", "postgresql:"]);
   validateUrl("REDIS_URL", ["redis:", "rediss:"]);
@@ -204,13 +213,28 @@ export function validateEnvironment() {
     if (
       databaseUrl.username !== "trackfusionweb" ||
       !databaseUrl.password ||
-      !["127.0.0.1", "localhost"].includes(databaseUrl.hostname) ||
       (databaseUrl.port && databaseUrl.port !== "5432") ||
-      databaseUrl.pathname !== "/trackfusionweb_db"
+      databaseUrl.pathname !== "/trackfusionweb_db" ||
+      ["host", "user", "password", "port", "dbname", "database"].some((name) => databaseUrl.searchParams.has(name))
     ) {
       throw new Error(
-        "DATABASE_URL must identify the local trackfusionweb production database",
+        "DATABASE_URL must identify the trackfusionweb production database",
       );
+    }
+    if (!["127.0.0.1", "localhost"].includes(databaseUrl.hostname)) {
+      const allowedOptions = ["sslmode", "sslrootcert"];
+      const options = [...databaseUrl.searchParams.keys()];
+      if (
+        databaseUrl.hostname !== process.env.PRIVATE_DATABASE_HOST ||
+        databaseUrl.searchParams.get("sslmode") !== "verify-full" ||
+        options.some((name) => !allowedOptions.includes(name)) ||
+        new Set(options).size !== options.length ||
+        process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0"
+      ) {
+        throw new Error(
+          "A remote production DATABASE_URL requires the exact PRIVATE_DATABASE_HOST and sslmode=verify-full",
+        );
+      }
     }
     if (process.env.STORAGE_PROVIDER !== "aws-s3") {
       throw new Error("STORAGE_PROVIDER must be aws-s3 in production");

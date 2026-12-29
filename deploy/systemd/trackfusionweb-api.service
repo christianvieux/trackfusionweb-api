@@ -14,6 +14,7 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=35
 KillSignal=SIGTERM
+KillMode=mixed
 UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true

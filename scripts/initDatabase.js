@@ -1,8 +1,10 @@
+import { loadSecretFiles } from "../utils/secretFiles.js";
 import { readFile, readdir } from "fs/promises";
 import dotenv from "dotenv";
 import pg from "pg";
 
 dotenv.config();
+loadSecretFiles(["DATABASE_URL"]);
 
 if (!process.env.DATABASE_URL) {
   console.error("DATABASE_URL is required to initialize the database");

@@ -6,9 +6,7 @@ import { Pool } from "pg";
 
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    // ssl: {
-    //     rejectUnauthorized: false, // for Fly.io self-signed certs
-    // },
+    connectionTimeoutMillis: 3000,
 });
 
 // Add connection error handling
@@ -51,7 +49,7 @@ export async function withTransaction(callback) {
         await client.query('COMMIT');
         return result;
     } catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw error;
     } finally {
         client.release();

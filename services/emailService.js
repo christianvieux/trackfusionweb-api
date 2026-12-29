@@ -2,7 +2,7 @@ import { Resend } from "resend";
 import nodemailer from "nodemailer";
 
 const FROM_ADDRESS = "TrackFusionWeb <verify@mail.trackfusionweb.com>";
-const DELIVERY_TIMEOUT_MS = 10_000;
+const DELIVERY_TIMEOUT_MS = Number(process.env.EMAIL_DELIVERY_TIMEOUT_MS || 10_000);
 
 let resendClient;
 let smtpClient;

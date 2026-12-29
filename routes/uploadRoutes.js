@@ -8,6 +8,7 @@ import {
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { belongsToUserUpload, s3Service } from "../services/s3Service.js";
 import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
+import { getOwnedJobStatus } from "../queue/jobStatus.js";
 import { getUploadConstraints } from "../utils/uploadConstraints.js";
 import {
   safeUploadFailure,
@@ -135,11 +136,9 @@ router.post("/track", authenticateToken, async (req, res) => {
 // check status for uploaded file being processed
 router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
   try {
-    const job = await trackUploadQueue.getJob(req.params.jobId);
-    if (!job || String(job.data.userId) !== String(req.user.id)) {
-      return res.status(404).json({ error: "Upload job not found" });
-    }
-    const state = await job.getState();
+    const status = await getOwnedJobStatus(trackUploadQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).json({ error: "Upload job not found" });
+    const { job, state } = status;
 
     const mappedFailure = state === "failed"
       ? job.data.failure || safeUploadFailure(job.failedReason)
@@ -205,11 +204,9 @@ router.get(
   authenticateToken,
   async (req, res) => {
     try {
-      const job = await profilePictureUploadQueue.getJob(req.params.jobId);
-      if (!job || String(job.data.userId) !== String(req.user.id)) {
-        return res.status(404).json({ error: "Upload job not found" });
-      }
-      const state = await job.getState();
+      const status = await getOwnedJobStatus(profilePictureUploadQueue, req.params.jobId, req.user.id);
+      if (!status) return res.status(404).json({ error: "Upload job not found" });
+      const { job, state } = status;
 
       const response = {
         id: job.id,

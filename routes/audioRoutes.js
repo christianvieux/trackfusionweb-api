@@ -5,40 +5,28 @@ import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { analyzeAudioSchema } from "../utils/audioAnalysisRequest.js";
 import { withActiveJobRetention } from "../queue/jobRetention.js";
 import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
+import { getOwnedJobStatus, userOwnsJob } from "../queue/jobStatus.js";
 
 const router = express.Router();
 router.use(authenticateToken);
 
-function userOwnsJob(job, userId) {
-  return job && String(job.data.userId) === String(userId);
-}
-
-
 router.get("/status/:jobId", async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
+  try {
+    const status = await getOwnedJobStatus(audioQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).send({ error: "Job not found" });
+    const { job, state } = status;
+    const progress = job.progress();
 
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: "Job not found" });
+    if (state === "failed") {
+      return res.status(400).send({ state, progress, error: job.failedReason || "Unknown error" });
+    }
+    if (state === "completed") {
+      return res.send({ state, progress, result: job.returnvalue });
+    }
+    return res.send({ state, progress });
+  } catch {
+    return res.status(503).json({ error: "Failed to get status" });
   }
-
-  const state = await job.getState();
-  const progress = job.progress();
-  const failedReason = job.failedReason;
-
-  if (state === 'failed') {
-    return res.status(400).send({ 
-      state, 
-      progress, 
-      error: failedReason || 'Unknown error'
-    });
-  }
-
-  if (state === 'completed') {
-    const result = await job.finished();
-    return res.send({ state, progress, result });
-  }
-
-  res.send({ state, progress });
 });
 router.get("/result/:jobId", async (req, res) => {
   const job = await audioQueue.getJob(req.params.jobId);
@@ -108,11 +96,9 @@ router.post("/analyze", async (req, res) => {
 
 router.get("/analysis-status/:jobId", async (req, res) => {
   try {
-    const job = await audioAnalysisQueue.getJob(req.params.jobId);
-    if (!userOwnsJob(job, req.user.id)) {
-      return res.status(404).json({ error: "Analysis job not found" });
-    }
-    const state = await job.getState();
+    const status = await getOwnedJobStatus(audioAnalysisQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).json({ error: "Analysis job not found" });
+    const { job, state } = status;
 
     const response = {
       id: job.id,

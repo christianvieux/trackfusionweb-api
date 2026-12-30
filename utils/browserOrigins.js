@@ -53,6 +53,11 @@ export function configuredBrowserOrigins(environment = process.env) {
 }
 
 export function resolveAllowedBrowserOrigins(environment = process.env) {
+  const configured = configuredBrowserOrigins(environment);
+  if (environment.ALLOWED_BROWSER_ORIGINS?.trim()) {
+    return [...new Set(configured.map((origin) => origin.origin))];
+  }
+
   const frontendOrigins = parseBrowserOriginList(
     "FRONTEND_URL",
     environment.FRONTEND_URL || DEFAULT_BROWSER_ORIGIN,
@@ -60,7 +65,7 @@ export function resolveAllowedBrowserOrigins(environment = process.env) {
 
   return [
     ...new Set(
-      [...frontendOrigins, ...configuredBrowserOrigins(environment)].map(
+      [...frontendOrigins, ...configured].map(
         (origin) => origin.origin,
       ),
     ),

@@ -15,7 +15,6 @@ test("uses the descriptive browser-origin setting when configured", () => {
   };
 
   expect(resolveAllowedBrowserOrigins(environment)).toEqual([
-    "http://localhost:3000",
     "http://localhost:3001",
     "http://192.168.1.50:3001",
   ]);
@@ -41,7 +40,7 @@ test("uses the browser allowlist for local storage by default", () => {
       FRONTEND_URL: "http://localhost:3000",
       ALLOWED_BROWSER_ORIGINS: "http://192.168.1.50:3001",
     }),
-  ).toEqual(["http://localhost:3000", "http://192.168.1.50:3001"]);
+  ).toEqual(["http://192.168.1.50:3001"]);
 });
 
 test("rejects browser origins with credentials or paths", () => {

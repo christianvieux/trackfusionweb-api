@@ -3,6 +3,32 @@ import { chmod, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+export function createReadinessCheck(probe) {
+  let result;
+  let checkedAt = 0;
+  let checking = false;
+
+  return () => {
+    const now = Date.now();
+    if (!checking && (!result || now - checkedAt >= 1000)) {
+      checkedAt = now;
+      checking = true;
+      result = new Promise((resolve) => {
+        // Redis can leave a command pending on a stalled socket. Bound the
+        // HTTP response and share the pending probe until the socket recovers.
+        const deadline = setTimeout(() => resolve(false), 1500);
+        probe()
+          .then(resolve, () => resolve(false))
+          .finally(() => {
+            clearTimeout(deadline);
+            checking = false;
+          });
+      });
+    }
+    return result;
+  };
+}
+
 // The hook uses a local socket so reconciliation checks have no public route
 // and can use the live worker connections without starting a second worker.
 export function shutdownSocketPath(port) {

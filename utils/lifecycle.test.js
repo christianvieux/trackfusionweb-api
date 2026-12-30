@@ -1,6 +1,6 @@
 import { request } from "node:http";
 import { once } from "node:events";
-import { drainApplication, listenForShutdownChecks, shutdownSocketPath } from "./lifecycle.js";
+import { createReadinessCheck, drainApplication, listenForShutdownChecks, shutdownSocketPath } from "./lifecycle.js";
 
 test("drains HTTP and all active queues before closing queue clients and shared dependencies", async () => {
   const events = [];
@@ -66,5 +66,30 @@ test("reports idle, busy and unknown via the private socket", async () => {
   } finally {
     server.close();
     await once(server, "close");
+  }
+});
+
+test("readiness times out on a stalled dependency and recovers without piling up probes", async () => {
+  jest.useFakeTimers();
+  try {
+    let finish;
+    const probe = jest.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(true);
+    const check = createReadinessCheck(probe);
+    const first = check();
+    expect(check()).toBe(first);
+    await jest.advanceTimersByTimeAsync(1500);
+    await expect(first).resolves.toBe(false);
+    await expect(check()).resolves.toBe(false);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    finish(true);
+    await jest.advanceTimersByTimeAsync(0);
+    await expect(check()).resolves.toBe(true);
+    await expect(check()).resolves.toBe(true);
+    expect(probe).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
   }
 });

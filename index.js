@@ -3,7 +3,7 @@ import { validateEnvironment } from "./utils/loadEnv.js";
 
 import { prepareAnalysisScratch } from "./utils/analysisScratch.js";
 import { loadSecretFiles } from "./utils/secretFiles.js";
-import { drainApplication, listenForShutdownChecks } from "./utils/lifecycle.js";
+import { createReadinessCheck, drainApplication, listenForShutdownChecks } from "./utils/lifecycle.js";
 
 dotenv.config();
 
@@ -98,22 +98,16 @@ async function startServer() {
     next();
   });
   app.use(requestContext);
-  let healthCheck;
-  let healthCheckedAt = 0;
+  const checkReadiness = createReadinessCheck(async () => {
+    if (!redisClient.isReady) return false;
+    const checks = await Promise.allSettled([
+      databasePool.query({ text: "SELECT 1", query_timeout: 1500 }),
+      redisClient.withCommandOptions({ timeout: 1500 }).ping(),
+    ]);
+    return checks.every(({ status }) => status === "fulfilled");
+  });
   app.get("/health", async (_req, res) => {
-    // Frequent gateway probes share a short-lived result and bypass the API
-    // quota without opening a fresh dependency connection for each request.
-    const now = Date.now();
-    if (!healthCheck || now - healthCheckedAt >= 1000) {
-      healthCheckedAt = now;
-      healthCheck = redisClient.isReady
-        ? Promise.all([
-            databasePool.query({ text: "SELECT 1", query_timeout: 1500 }),
-            redisClient.withCommandOptions({ timeout: 1500 }).ping(),
-          ]).then(() => true, () => false)
-        : Promise.resolve(false);
-    }
-    if ((await healthCheck) && !stopping) return res.status(200).json({ status: "healthy" });
+    if ((await checkReadiness()) && !stopping) return res.status(200).json({ status: "healthy" });
     res.status(503).json({ status: "unavailable" });
   });
   app.use(apiLimiter);

@@ -26,7 +26,7 @@ process.on("SIGTERM", terminate);
 
 async function startServer() {
   loadSecretFiles(["DATABASE_URL", "REDIS_URL", "SESSION_SECRET", "JWT_SECRET", "RESEND_API_KEY"]);
-  const { port } = validateEnvironment();
+  const { port, apiBasePath } = validateEnvironment();
   if (process.env.AUDIO_ANALYSIS_CONCURRENCY !== "0") {
     await prepareAnalysisScratch(process.env.AUDIO_ANALYSIS_SCRATCH_DIR);
   }
@@ -73,7 +73,10 @@ async function startServer() {
   const app = express();
   const requestBodyLimit = process.env.REQUEST_BODY_LIMIT || "1mb";
 
-  app.set("trust proxy", process.env.NODE_ENV === "production" ? 1 : false);
+  const trustProxy = process.env.NODE_ENV === "production"
+    ? 1
+    : process.env.TRUST_LOOPBACK_PROXY === "true" && "loopback";
+  app.set("trust proxy", trustProxy);
   app.use(
     helmet({
       // TLS terminates at Nginx, which owns the single production HSTS header.
@@ -125,17 +128,16 @@ async function startServer() {
   app.use(express.json({ limit: requestBodyLimit }));
   app.use(express.urlencoded({ limit: requestBodyLimit, extended: true }));
 
-  const routePrefix = process.env.API_BASE_PATH || "";
-  app.use(routePrefix + "/public", publicRoutes);
-  app.use(routePrefix + "/auth", authRoutes);
-  app.use(routePrefix + "/users", userRoutes);
-  app.use(routePrefix + "/tracks", trackRoutes);
-  app.use(routePrefix + "/otp", otpRoutes);
-  app.use(routePrefix + "/enums", enumRoutes);
-  app.use(routePrefix + "/audio", audioRoutes);
-  app.use(routePrefix + "/aws", awsRoutes);
-  app.use(routePrefix + "/upload", uploadRoutes);
-  app.use(routePrefix + "/feedback", feedbackRoutes);
+  app.use(apiBasePath + "/public", publicRoutes);
+  app.use(apiBasePath + "/auth", authRoutes);
+  app.use(apiBasePath + "/users", userRoutes);
+  app.use(apiBasePath + "/tracks", trackRoutes);
+  app.use(apiBasePath + "/otp", otpRoutes);
+  app.use(apiBasePath + "/enums", enumRoutes);
+  app.use(apiBasePath + "/audio", audioRoutes);
+  app.use(apiBasePath + "/aws", awsRoutes);
+  app.use(apiBasePath + "/upload", uploadRoutes);
+  app.use(apiBasePath + "/feedback", feedbackRoutes);
 
   app.use(errorHandler);
 

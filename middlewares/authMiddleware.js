@@ -1,6 +1,7 @@
 // middlewares/authMiddleware.js
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv'; dotenv.config();  // Load environment variables from .env file
+import { resolveCookieNames } from "../utils/cookieNames.js";
 import { getUserById } from '../controllers/userController.js';
 
 async function attachAuthenticatedUser(req, res, next, userId) {
@@ -16,6 +17,8 @@ async function attachAuthenticatedUser(req, res, next, userId) {
   req.user = safeUser;
   return next();
 }
+
+const { token: tokenCookieName } = resolveCookieNames();
 
 export async function authenticateToken(req, res, next) {
   // if (1+1 == 2) {
@@ -42,7 +45,7 @@ export async function authenticateToken(req, res, next) {
     }
   }
 
-  const token = req.cookies?.token;
+  const token = req.cookies?.[tokenCookieName];
 
   if (!token) {
     return res.status(401).json({ error: 'Access denied: No token provided' });

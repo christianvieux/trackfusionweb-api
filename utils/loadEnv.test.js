@@ -59,7 +59,7 @@ afterAll(() => {
 });
 
 test("returns a parsed port for valid configuration", () => {
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
 });
 
 test("accepts the descriptive browser-origin setting without legacy aliases", () => {
@@ -67,13 +67,13 @@ test("accepts the descriptive browser-origin setting without legacy aliases", ()
     "http://localhost:3001,http://192.168.1.50:3001";
   delete process.env.CORS_ALLOWED_ORIGINS;
 
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
 });
 
 test("supports an explicit all-interface bind without changing the default", () => {
   process.env.HOST = "0.0.0.0";
 
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
   expect(validEnvironment.HOST).toBe("127.0.0.1");
 });
 
@@ -233,7 +233,7 @@ test("accepts explicit local SMTP delivery", () => {
     EXPOSE_RESET_TOKEN_IN_DEVELOPMENT: "false",
   });
 
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
 });
 
 test("prevents production from selecting local SMTP", () => {
@@ -267,7 +267,7 @@ test("accepts explicit local S3-compatible storage configuration", () => {
     STORAGE_SECRET_ACCESS_KEY: "local-secret-key",
   });
 
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
 });
 
 test("prevents production from pointing at a local compatible provider", () => {
@@ -290,7 +290,7 @@ test("accepts an explicitly configured production database with full TLS verific
   process.env.PRIVATE_DATABASE_HOST = "postgres.internal";
   process.env.DATABASE_URL =
     "postgresql://trackfusionweb:password@postgres.internal:5432/trackfusionweb_db?sslmode=verify-full";
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
 });
 
 test.each([
@@ -310,7 +310,43 @@ test.each([
 
 test("allows hosts to opt into a lower analysis sample rate", () => {
   process.env.AUDIO_ANALYSIS_SAMPLE_RATE = "22050";
-  expect(validateEnvironment()).toEqual({ port: 8081 });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "" });
   process.env.AUDIO_ANALYSIS_SAMPLE_RATE = "8000";
   expect(() => validateEnvironment()).toThrow(/AUDIO_ANALYSIS_SAMPLE_RATE/);
+});
+
+test("accepts a hosted route prefix and host-only cookie configuration", () => {
+  Object.assign(process.env, {
+    API_BASE_PATH: "/app",
+    SESSION_COOKIE_NAME: "__Host-sessionId",
+    JWT_COOKIE_NAME: "__Host-token",
+    COOKIE_SECURE: "true",
+  });
+  expect(validateEnvironment()).toEqual({ port: 8081, apiBasePath: "/app" });
+});
+
+test.each(["app", "/app/", "/app/../auth", "/:route", "/app?x=y"])(
+  "rejects a malformed API prefix (%s)",
+  (value) => {
+    process.env.API_BASE_PATH = value;
+    expect(() => validateEnvironment()).toThrow(/API_BASE_PATH/);
+  },
+);
+
+test.each([
+  { COOKIE_SECURE: "false" },
+  { COOKIE_SAME_SITE: "none" },
+  { COOKIE_DOMAIN: ".example.com" },
+])("rejects incompatible attributes on a host-only cookie (%j)", (overrides) => {
+  Object.assign(process.env, {
+    SESSION_COOKIE_NAME: "__Host-sessionId",
+    COOKIE_SECURE: "true",
+    ...overrides,
+  });
+  expect(() => validateEnvironment()).toThrow(/__Host- cookies require/);
+});
+
+test("rejects colliding session and JWT cookie names", () => {
+  process.env.SESSION_COOKIE_NAME = "token";
+  expect(() => validateEnvironment()).toThrow(/distinct cookie names/);
 });

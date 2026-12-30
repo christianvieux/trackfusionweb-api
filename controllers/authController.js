@@ -13,7 +13,9 @@ import { hashPassword } from "../utils/passwordUtils.js";
 import bcrypt from "bcrypt";
 import Joi from 'joi';
 import { clearCookieOptions, tokenCookieOptions } from "../utils/cookieOptions.js";
+import { resolveCookieNames } from "../utils/cookieNames.js";
 
+const { session: sessionCookieName, token: tokenCookieName } = resolveCookieNames();
 const PASSWORD_RESET_EXPIRATION_MINUTES = 15;
 const PASSWORD_RESET_REQUEST_LIMIT_PER_HOUR = 5;
 
@@ -35,7 +37,7 @@ export function establishUserSession(req, res, userData) {
   });
 
   // Set the JWT token in the cookie with security flags
-  res.cookie("token", token, tokenCookieOptions);
+  res.cookie(tokenCookieName, token, tokenCookieOptions);
 
   // Set the user data in the session
   req.session.user = {
@@ -100,8 +102,8 @@ export async function logout(req, res) {
     if (err) {
       return res.status(500).json({ error: "Logout failed" });
     }
-    res.clearCookie("sessionId", clearCookieOptions); // Clear the session cookie
-    res.clearCookie("token", clearCookieOptions); // Clear the JWT cookie
+    res.clearCookie(sessionCookieName, clearCookieOptions);
+    res.clearCookie(tokenCookieName, clearCookieOptions);
     return res.status(200).json({ message: "Logout successful" });
   });
 }

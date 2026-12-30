@@ -211,6 +211,25 @@ admission. It returns 0 for empty queues, 10 for pending or active work, and
 the API. Cleanup for staging objects that never reach a worker belongs in the
 object store, with expiry longer than the upload URL and queue recovery window.
 
+### Credentialed gateway routing
+
+Set `ALLOWED_BROWSER_ORIGINS` to the exact comma-separated browser
+origins permitted by the gateway. Set `FRONTEND_URL` to the App origin
+used for account links.
+
+For PHM, configure `SESSION_COOKIE_NAME=__Host-sessionId` and
+`JWT_COOKIE_NAME=__Host-token`. Set `COOKIE_SECURE=true` and
+`COOKIE_SAME_SITE=lax` and leave `COOKIE_DOMAIN` unset. Use the same cookie
+names in the gateway allowlist. Browsers will sign in again when the API
+hostname or cookie names change. Standalone uses root-level API routes and
+the `sessionId` and `token` cookies by default.
+
+For local HTTPS proxy tests with a native API bound to loopback,
+`TRUST_LOOPBACK_PROXY=true` allows Express to detect HTTPS at the proxy.
+Set `API_BASE_URL` to the local gateway origin and `API_BROWSER_ORIGIN` to
+the allowed App origin when running `npm run registration:verify`
+through that gateway.
+
 ## Local URLs and configuration
 
 The addresses in this table assume `.env` still has its example values.

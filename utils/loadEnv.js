@@ -2,6 +2,7 @@ import {
   browserOriginSettingName,
   parseBrowserOriginList,
 } from "./browserOrigins.js";
+import { resolveCookieNames } from "./cookieNames.js";
 
 const REQUIRED_ENVIRONMENT_VARIABLES = [
   "NODE_ENV",
@@ -97,6 +98,15 @@ export function validateEnvironment() {
 
   if (!["lax", "strict", "none"].includes(process.env.COOKIE_SAME_SITE.toLowerCase())) {
     throw new Error("COOKIE_SAME_SITE must be lax, strict, or none");
+  }
+
+  resolveCookieNames();
+  const apiBasePath = process.env.API_BASE_PATH || "";
+  if (apiBasePath && !/^(?:\/[A-Za-z0-9_-]+)+$/.test(apiBasePath)) {
+    throw new Error("API_BASE_PATH must be an absolute path without a trailing slash");
+  }
+  if (process.env.TRUST_LOOPBACK_PROXY && !["true", "false"].includes(process.env.TRUST_LOOPBACK_PROXY)) {
+    throw new Error("TRUST_LOOPBACK_PROXY must be true or false");
   }
 
   if (!/^\d+(b|kb|mb|gb)$/i.test(process.env.REQUEST_BODY_LIMIT)) {
@@ -302,5 +312,5 @@ export function validateEnvironment() {
     }
   }
 
-  return { port };
+  return { port, apiBasePath };
 }

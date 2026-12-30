@@ -18,6 +18,8 @@ dotenv.config();
 const apiBaseUrl =
   process.env.API_BASE_URL ||
   `http://127.0.0.1:${process.env.LOCAL_API_PORT || 8081}`;
+const apiBasePath = process.env.API_BASE_PATH || "";
+const browserOrigin = process.env.API_BROWSER_ORIGIN;
 const mailpitBaseUrl =
   process.env.MAILPIT_BASE_URL ||
   `http://127.0.0.1:${process.env.LOCAL_MAILPIT_UI_PORT || 8025}`;
@@ -44,10 +46,11 @@ async function rawApiRequest(
   path,
   { method = "GET", body, useCookies = true, captureCookies = useCookies } = {},
 ) {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
+  const response = await fetch(`${apiBaseUrl}${apiBasePath}${path}`, {
     method,
     headers: {
       Accept: "application/json",
+      ...(browserOrigin && { Origin: browserOrigin }),
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(useCookies && cookies.size ? { Cookie: cookieHeader() } : {}),
     },

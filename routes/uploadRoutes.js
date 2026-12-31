@@ -1,6 +1,7 @@
 // uploadRoutes.js
 
 import express from "express";
+import { addMediaJob } from "../services/mediaCleanup.js";
 import {
   trackUploadQueue,
   profilePictureUploadQueue,
@@ -95,15 +96,11 @@ router.post("/track", authenticateToken, async (req, res) => {
     ]);
     const objectError = trackObjectError || imageObjectError;
     if (objectError) {
-      await Promise.allSettled([
-        s3Service.deleteFile(trackUrl.key, signal),
-        imageUrl ? s3Service.deleteFile(imageUrl.key, signal) : null,
-      ]);
       return sendSafeError(req, res, 400, objectError);
     }
 
     const jobId = (
-      await trackUploadQueue.add("track", {
+      await addMediaJob(trackUploadQueue, userId, "track", {
         userId,
         trackUrl,
         imageUrl,
@@ -184,7 +181,7 @@ router.post("/profile-picture", authenticateToken, async (req, res) => {
     }
 
     const jobId = (
-      await profilePictureUploadQueue.add("profile-picture", {
+      await addMediaJob(profilePictureUploadQueue, userId, "profile-picture", {
         userId,
         imageUrl,
         referenceId: req.referenceId,

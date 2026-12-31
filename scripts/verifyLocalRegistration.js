@@ -405,8 +405,8 @@ const [rejectedTrackObject, rejectedArtworkObject] = await Promise.all([
   s3Service.getMetadata(oversizedTrack.key),
   s3Service.getMetadata(oversizedArtwork.key),
 ]);
-if (rejectedTrackObject.exists || rejectedArtworkObject.exists) {
-  throw new Error("Rejected upload staging objects were not cleaned up");
+if (!rejectedTrackObject.exists || !rejectedArtworkObject.exists) {
+  throw new Error("Rejected upload staging was removed before its cleanup grace period");
 }
 
 const feedback = await apiRequest("/feedback", {

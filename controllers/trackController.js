@@ -1,7 +1,7 @@
-import { queryToDatabase } from '../services/dbService.js';
+import { queryToDatabase, withTransaction } from '../services/dbService.js';
 import NodeCache from 'node-cache';
 import { s3Service } from '../services/s3Service.js';
-import { deleteDetachedMedia } from "../services/mediaCleanup.js";
+import { deleteDetachedMedia, lockMediaOwner } from "../services/mediaCleanup.js";
 import { authorizeTrackArtworkList } from '../services/mediaUrlService.js';
 import { getTrackCollectionPage } from '../services/trackCollectionService.js';
 const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
@@ -107,19 +107,19 @@ export async function updateTrack(trackId, properties) {
 }
 
 export async function deleteTrack(trackId, userId) {
-  const { rows: [track] } = await queryToDatabase(
-    "DELETE FROM tracks WHERE id = $1 AND creator_id = $2 RETURNING *",
-    [trackId, userId],
-  );
-  if (!track) return undefined;
-
-  // Remove live references before touching objects. A failed S3 request then
-  // leaves an orphan for reconciliation instead of a broken playable track.
-  await Promise.all([
-    deleteDetachedMedia(track.url, "tracks", userId),
-    deleteDetachedMedia(track.image_url, "covers", userId),
-  ]);
-  return track;
+  return withTransaction(async query => {
+    await lockMediaOwner(query, userId);
+    const { rows: [track] } = await query(
+      "DELETE FROM tracks WHERE id = $1 AND creator_id = $2 RETURNING *",
+      [trackId, userId],
+    );
+    if (!track) return undefined;
+    // Register cleanup before commit. A rolled-back deletion keeps a live
+    // reference, so an already enqueued job will safely skip it.
+    await deleteDetachedMedia(track.url, "tracks", userId);
+    await deleteDetachedMedia(track.image_url, "covers", userId);
+    return track;
+  });
 }
 
 // Get public tracks

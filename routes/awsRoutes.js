@@ -2,6 +2,8 @@
 import express from "express";
 import Joi from "joi";
 import { s3Service } from "../services/s3Service.js"
+import { enqueueMediaDeletion } from "../queue/mediaCleanupQueue.js";
+import { stagingGraceMs } from "../services/mediaCleanup.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { validateUploadDescriptor } from "../utils/uploadConstraints.js";
 import { logDiagnostic, sendSafeError } from "../utils/apiErrors.js";
@@ -50,6 +52,7 @@ router.post(
         folder: "uploads",
       });
 
+      await enqueueMediaDeletion(urls.key, Date.now() + stagingGraceMs, stagingGraceMs);
       res.json(urls); // { key, uploadUrl, publicUrl }
     } catch (error) {
       logDiagnostic(error, {

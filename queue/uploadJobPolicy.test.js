@@ -1,4 +1,4 @@
-import { buildUploadJobOptions, isFinalJobAttempt } from "./uploadJobPolicy.js";
+import { buildUploadJobOptions } from "./uploadJobPolicy.js";
 
 test("deduplicates retries for the same user upload key", () => {
   const first = buildUploadJobOptions("track", 42, "uploads/42/example.wav");
@@ -24,10 +24,4 @@ test("does not change the blocked profile-picture compatibility queue", () => {
 
   expect(options).not.toHaveProperty("removeOnComplete");
   expect(options).not.toHaveProperty("removeOnFail");
-});
-
-test("retains staging data until the final failed attempt", () => {
-  expect(isFinalJobAttempt({ attemptsMade: 0, opts: { attempts: 3 } })).toBe(false);
-  expect(isFinalJobAttempt({ attemptsMade: 1, opts: { attempts: 3 } })).toBe(false);
-  expect(isFinalJobAttempt({ attemptsMade: 2, opts: { attempts: 3 } })).toBe(true);
 });

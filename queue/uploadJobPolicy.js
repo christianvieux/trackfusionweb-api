@@ -16,7 +16,3 @@ export function buildUploadJobOptions(kind, userId, key) {
 
   return kind === "track" ? withActiveJobRetention(options) : options;
 }
-
-export function isFinalJobAttempt(job) {
-  return job.attemptsMade + 1 >= (job.opts.attempts || 1);
-}

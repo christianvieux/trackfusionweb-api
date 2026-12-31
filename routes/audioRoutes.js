@@ -1,4 +1,5 @@
 import express from "express";
+import { addMediaJob } from "../services/mediaCleanup.js";
 import path from "path";
 import { audioAnalysisQueue, audioQueue } from '../queue/audioQueue.js';
 import { authenticateToken } from "../middlewares/authMiddleware.js";
@@ -75,7 +76,7 @@ router.post("/analyze", async (req, res) => {
 
     const { jobId } = buildUploadJobOptions("analysis", req.user.id, `${trackUrl.key}\0${bpmRange}`);
     // Add to analysis queue
-    const job = await audioAnalysisQueue.add(
+    const job = await addMediaJob(audioAnalysisQueue, req.user.id,
       {
         userId: req.user.id,
         trackUrl,

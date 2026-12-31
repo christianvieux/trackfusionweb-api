@@ -70,6 +70,7 @@ async function startServer() {
   const { default: feedbackRoutes } = await import("./routes/feedbackRoutes.js");
   const { audioQueue, cleanupQueue, audioAnalysisQueue } = await import("./queue/audioQueue.js");
   const { trackUploadQueue, profilePictureUploadQueue } = await import("./queue/uploadQueue.js");
+  const { startMediaCleanup } = await import("./queue/mediaCleanupQueue.js");
   const { errorHandler } = await import("./middlewares/errorHandler.js");
 
   const app = express();
@@ -140,13 +141,14 @@ async function startServer() {
   const queues = [
     audioQueue, cleanupQueue, audioAnalysisQueue, trackUploadQueue, profilePictureUploadQueue,
   ];
+  const mediaCleanupQueue = startMediaCleanup([trackUploadQueue, profilePictureUploadQueue, audioAnalysisQueue]);
   const server = http.createServer(app);
   server.timeout = 120000;
   let checkServer;
 
   shutdown = async () => {
     try {
-      await drainApplication({ server, checkServer, queues, redisClient, databasePool });
+      await drainApplication({ server, checkServer, queues: [...queues, mediaCleanupQueue], redisClient, databasePool });
       console.log("Shutdown complete");
       process.exit(0);
     } catch {

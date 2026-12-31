@@ -332,27 +332,36 @@ At runtime use the `trackfusionweb` login and set `REQUIRE_MANAGED_SCHEMA=true`.
 The API then checks schema migrations and runtime privileges before listening.
 The schema-owner connection belongs in the maintenance environment.
 
-## Reviewing detached media
+## Media cleanup
 
-Track removal deletes the database row before attempting storage cleanup.
-Profile replacement commits the new reference before cleaning the old one.
-Both paths keep referenced media and leave failed storage deletions for
-operator review.
+Track and profile changes enqueue cleanup before committing the change.
+The worker checks the database references, recoverable jobs, and the
+recorded object identity before sending a conditional delete. It binds the
+job to the storage target where it was created. Use persistent Redis with
+an AOF and `noeviction` so pending and failed jobs survive restarts. The
+worker retries up to 12 times at one-hour intervals while the API runs.
+Review unresolved jobs with `node scripts/reconcileMedia.js --failures`.
 
-Run `node scripts/reconcileMedia.js --user 123` with the application's
-database, Redis, and storage configuration to review one account's existing
-object folders. Use read-only access and pause new media writes while collecting
-and reviewing results. The report lists only unreferenced keys at least
-24 hours old. It holds unreferenced objects while any media queue has
-pending or failed jobs, and fails if a folder exceeds 1,000 objects or
-a required dependency cannot be read. Keep the output private. Before any
-separately authorized cleanup, recheck the objects against fresh results
-and resolve any jobs that may still need them.
+Each issued upload URL also schedules one staging check after 24 hours.
+A job that still needs the object defers cleanup. Keep original storage
+keys and leave the periodic cleanup of any legacy data to the scoped
+operator workflow.
+
+Use `node scripts/reconcileMedia.js --user 123` to review one account's
+unreferenced media and `node scripts/reconcileMedia.js --user 123 --execute`
+to submit confirmed candidates to the same durable worker. Dry-run is the
+default. The command checks at most one page per original media folder
+and queues at most 100 objects per execution. It holds candidates under
+24 hours old or while media jobs may still need them. Pause new writes
+while confirming candidates. The worker rechecks references and identity
+after enqueueing, so a candidate report or job ID is not a deletion receipt.
+Keep the report private. Verify that the storage provider enforces
+conditional deletes before enabling the worker, and fence out-of-band
+writes when reconciling a shared bucket. The S3-compatible rehearsal
+checks the provider's behavior on a mismatched ETag.
 
 The API has no account-deletion endpoint. After an independently authorized
-account removal, use its numeric ID with the same review command to locate
-detached tracks, covers, profile images, and uploads. Keep Redis job recovery
-state available for the review.
+account removal, the same command can review and reconcile its media.
 
 ## Troubleshooting
 

@@ -238,15 +238,15 @@ export class S3Service {
     }
   }
 
-  async deleteFile(key, signal = AbortSignal.timeout(5000)) {
+  async deleteFile(key, signal = AbortSignal.timeout(5000), etag) {
     try {
       await this.client.send(
-        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: etag }),
         { abortSignal: signal },
       );
       return true;
     } catch (error) {
-      throw new Error(`Failed to delete file: ${error.message}`);
+      throw new Error(`Failed to delete file: ${error.message}`, { cause: error });
     }
   }
 
@@ -261,6 +261,8 @@ export class S3Service {
         contentType: response.ContentType,
         contentLength: response.ContentLength,
         lastModified: response.LastModified,
+        etag: response.ETag,
+        versionId: response.VersionId,
         metadata: response.Metadata,
       };
     } catch (error) {

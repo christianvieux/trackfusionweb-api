@@ -11,7 +11,6 @@ import { s3Service } from "../services/s3Service.js";
 import { analysisScratchLockFd, createAnalysisWorkspace, requireScratchSpace } from "../utils/analysisScratch.js";
 import { audioService } from "../services/audioService.js";
 import { getUploadConstraints } from "../utils/uploadConstraints.js";
-import { isFinalJobAttempt } from "./uploadJobPolicy.js";
 
 dotenv.config();
 
@@ -182,9 +181,8 @@ async function runAnalyzer(stage, args) {
 async function processAnalysis(job) {
   const { trackUrl, bpmRange } = job.data;
   let workspace;
-  let completed = Boolean(job.data.analysisResult);
   try {
-    if (completed) {
+    if (job.data.analysisResult) {
       await job.progress("completed");
       return job.data.analysisResult;
     }
@@ -193,8 +191,8 @@ async function processAnalysis(job) {
     const metadata = await s3Service.getMetadata(trackUrl.key);
     if (!metadata.exists || !metadata.contentLength ||
         metadata.contentLength > maxBytes) {
+      await job.update({ ...job.data, failure: { permanent: true } });
       job.discard();
-      completed = true;
       throw new Error("Audio upload is missing, empty or exceeds the size limit");
     }
     // Download file from S3
@@ -207,8 +205,8 @@ async function processAnalysis(job) {
     await job.progress("Validating audio...");
     const validation = await audioService.validateAudio(filePath);
     if (!validation.isValid) {
+      await job.update({ ...job.data, failure: { permanent: true } });
       job.discard();
-      completed = true;
       throw new Error(validation.error);
     }
 
@@ -227,9 +225,8 @@ async function processAnalysis(job) {
       bpm: bpm.bpm,
       key: key.key,
     };
-    // A stalled attempt can finish from this checkpoint after staging is gone.
+    // A stalled attempt can finish from this checkpoint even if staged media later expires.
     await job.update({ ...job.data, analysisResult });
-    completed = true;
     await job.progress("completed");
     return analysisResult;
   } catch (error) {
@@ -242,9 +239,6 @@ async function processAnalysis(job) {
       await fs.promises.rm(workspace, { recursive: true, force: true }).catch((error) => {
         console.error("Unable to remove analysis workspace", { code: error.code });
       });
-    }
-    if (completed || isFinalJobAttempt(job)) {
-      await s3Service.deleteFile(trackUrl.key).catch(() => {});
     }
   }
 }

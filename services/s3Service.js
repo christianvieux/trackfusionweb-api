@@ -17,7 +17,6 @@ import path from "path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
-import { storageKeyPrefix } from "../utils/storageNamespace.js";
 import { resolveStorageBrowserOrigins } from "../utils/browserOrigins.js";
 
 const FileConfig = {
@@ -70,9 +69,8 @@ export function resolveStorageConfig(environment = process.env) {
   const bucket =
     environment.STORAGE_BUCKET?.trim() || requiredValue(environment, "AWS_S3_BUCKET");
 
-  const keyPrefix = storageKeyPrefix(environment);
   if (provider === "aws-s3") {
-    return { provider, region, bucket, keyPrefix, forcePathStyle: false };
+    return { provider, region, bucket, forcePathStyle: false };
   }
 
   const endpoint = normalizeEndpoint(
@@ -88,7 +86,6 @@ export function resolveStorageConfig(environment = process.env) {
     provider,
     region,
     bucket,
-    keyPrefix,
     endpoint,
     publicEndpoint,
     forcePathStyle: true,
@@ -143,21 +140,10 @@ export class S3Service {
     return contentTypeMap[extension] || "application/octet-stream";
   }
 
-  requireObjectKey(key) {
-    if (this.config.keyPrefix && (
-      typeof key !== "string" || !key.startsWith(this.config.keyPrefix)
-      || key.split("/").some(part => !part || part === "." || part === "..")
-      || /[\\\x00-\x1f\x7f]/.test(key)
-    )) {
-      throw new Error("Storage object is outside the configured namespace");
-    }
-    return key;
-  }
-
   async generatePresignedUrl(key, contentType, expiresIn = 3600) {
     const command = new PutObjectCommand({
       Bucket: this.bucket,
-      Key: this.requireObjectKey(key),
+      Key: key,
       ContentType: contentType,
     });
     return getSignedUrl(this.signingClient, command, { expiresIn });
@@ -182,14 +168,14 @@ export class S3Service {
 
   getKeyFromPublicUrl(reference) {
     if (!reference) throw new Error("Storage object reference is required");
-    if (!reference.includes("://")) return this.requireObjectKey(reference.replace(/^\/+/, ""));
+    if (!reference.includes("://")) return reference.replace(/^\/+/, "");
 
     const parsed = new URL(reference);
     let key = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
     if (key.startsWith(`${this.bucket}/`)) {
       key = key.slice(this.bucket.length + 1);
     }
-    return this.requireObjectKey(key);
+    return key;
   }
 
   async downloadToTemp(key, { directory = os.tmpdir(), maxBytes } = {}) {
@@ -197,7 +183,7 @@ export class S3Service {
     try {
       const signal = AbortSignal.timeout(120_000);
       const response = await this.client.send(
-        new GetObjectCommand({ Bucket: this.bucket, Key: this.requireObjectKey(key) }),
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
         { abortSignal: signal },
       );
       tempFilePath = path.join(directory, `storage_${randomUUID()}${path.extname(path.basename(key))}`);
@@ -240,7 +226,7 @@ export class S3Service {
       await this.client.send(
         new PutObjectCommand({
           Bucket: this.bucket,
-          Key: this.requireObjectKey(key),
+          Key: key,
           Body: await fsPromises.readFile(localFilePath),
           ContentType: contentType,
         }),
@@ -255,7 +241,7 @@ export class S3Service {
   async deleteFile(key, signal = AbortSignal.timeout(5000)) {
     try {
       await this.client.send(
-        new DeleteObjectCommand({ Bucket: this.bucket, Key: this.requireObjectKey(key) }),
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
         { abortSignal: signal },
       );
       return true;
@@ -267,7 +253,7 @@ export class S3Service {
   async getMetadata(key, signal = AbortSignal.timeout(5000)) {
     try {
       const response = await this.client.send(
-        new HeadObjectCommand({ Bucket: this.bucket, Key: this.requireObjectKey(key) }),
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
         { abortSignal: signal },
       );
       return {
@@ -287,11 +273,11 @@ export class S3Service {
 
   generateKey(folder, userId, fileName) {
     const sanitizedFileName = path.basename(fileName).replace(/[^a-zA-Z0-9.-]/g, "_");
-    return `${this.config.keyPrefix}${folder}/${userId}/${randomUUID()}-${sanitizedFileName}`;
+    return `${folder}/${userId}/${randomUUID()}-${sanitizedFileName}`;
   }
 
   async testConnection() {
-    const testKey = `${this.config.keyPrefix}health/storage-${randomUUID()}`;
+    const testKey = `health/storage-${Date.now()}`;
     try {
       await this.client.send(
         new PutObjectCommand({ Bucket: this.bucket, Key: testKey, Body: "test" }),
@@ -342,8 +328,8 @@ export class S3Service {
       await this.client.send(
         new CopyObjectCommand({
           Bucket: this.bucket,
-          CopySource: `${this.bucket}/${this.requireObjectKey(sourceKey).split("/").map(encodeURIComponent).join("/")}`,
-          Key: this.requireObjectKey(destinationKey),
+          CopySource: `${this.bucket}/${sourceKey}`,
+          Key: destinationKey,
         }),
         { abortSignal: AbortSignal.timeout(60_000) },
       );
@@ -356,7 +342,7 @@ export class S3Service {
   finalUploadKey(uploadKey, userId, fileType, fileId = null) {
     const config = FileConfig[fileType];
     if (!config) throw new Error(`Unsupported file type: ${fileType}`);
-    return this.config.keyPrefix + config.generateKey(userId, fileId, uploadKey.split("/").pop());
+    return config.generateKey(userId, fileId, uploadKey.split("/").pop());
   }
 
   async finalizeUpload(uploadKey, userId, fileType, fileId = null) {
@@ -383,7 +369,7 @@ export class S3Service {
   }
 
   async uploadProcessedCover(localFilePath, userId, trackId) {
-    const destinationKey = `${this.config.keyPrefix}covers/${userId}/${trackId}-cover.webp`;
+    const destinationKey = `covers/${userId}/${trackId}-cover.webp`;
     const url = await this.uploadFile(localFilePath, destinationKey, "image/webp");
     return { key: destinationKey, url };
   }
@@ -405,7 +391,7 @@ export class S3Service {
 }
 
 export function belongsToUserUpload(key, userId) {
-  return typeof key === "string" && key.startsWith(`${storageKeyPrefix(process.env)}uploads/${userId}/`);
+  return typeof key === "string" && key.startsWith(`uploads/${userId}/`);
 }
 
 let defaultService;

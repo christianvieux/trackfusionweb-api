@@ -332,12 +332,6 @@ At runtime use the `trackfusionweb` login and set `REQUIRE_MANAGED_SCHEMA=true`.
 The API then checks schema migrations and runtime privileges before listening.
 The schema-owner connection belongs in the maintenance environment.
 
-For a fresh database sharing an existing media bucket, set
-`STORAGE_KEY_PREFIX` to a new lowercase namespace such as `phm-pilot`. Keep the
-same namespace across restarts and release changes. Scope the workload's S3
-object permissions to that namespace. Leaving the setting unset preserves the
-existing object keys.
-
 ## Troubleshooting
 
 ### The health link does not open

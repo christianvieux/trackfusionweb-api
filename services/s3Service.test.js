@@ -34,7 +34,6 @@ test("selects AWS S3 without static credentials or a custom endpoint", () => {
     region: "us-east-1",
     bucket: "production-bucket",
     forcePathStyle: false,
-    keyPrefix: "",
   });
 });
 
@@ -46,7 +45,6 @@ test("selects explicit local credentials and path-style addressing", () => {
     endpoint: "http://storage:8333",
     publicEndpoint: "http://127.0.0.1:9000",
     forcePathStyle: true,
-    keyPrefix: "",
     credentials: {
       accessKeyId: "trackfusionweb-local",
       secretAccessKey: "trackfusionweb-local-secret",
@@ -139,48 +137,3 @@ test("stops and removes a staged download that grows past its byte limit", async
     await rm(directory, { recursive: true, force: true });
   }
 });
-
-test("namespaces staged uploads, final keys, and signed playback", async () => {
-  const service = new S3Service({ ...localEnvironment, STORAGE_KEY_PREFIX: "phm-pilot" });
-  const upload = await service.getPresignedUploadUrl(42, {
-    fileName: "demo.mp3",
-    folder: "uploads",
-  });
-  expect(upload.key).toMatch(/^phm-pilot\/uploads\/42\//);
-  const key = service.finalUploadKey(upload.key, 42, "TRACK", 7);
-  expect(key).toMatch(/^phm-pilot\/tracks\/42\/7-/);
-  expect(new URL(await service.getTrackPlaybackUrl(key)).pathname)
-    .toBe("/trackfusionweb-local/" + key);
-});
-
-test("blocks object operations outside the namespace before any storage request", async () => {
-  const service = new S3Service({ ...localEnvironment, STORAGE_KEY_PREFIX: "phm-pilot" });
-  const send = jest.spyOn(service.client, "send");
-  const oldKey = "tracks/42/original.mp3";
-  const newKey = "phm-pilot/tracks/42/new.mp3";
-  const blocked = [
-    service.generatePresignedUrl(oldKey, "audio/mpeg"),
-    service.generateSecureUrl("https://example.test/trackfusionweb-local/" + oldKey),
-    service.getMetadata(oldKey),
-    service.downloadToTemp(oldKey),
-    service.uploadFile("unused", oldKey, "audio/mpeg"),
-    service.deleteFile(oldKey),
-    service.copyFile(oldKey, newKey),
-    service.copyFile(newKey, oldKey),
-    service.deleteFile("phm-pilot/../" + oldKey),
-    service.deleteFile("phm-pilot-other/" + oldKey),
-  ];
-  for (const result of await Promise.allSettled(blocked)) {
-    expect(result.status).toBe("rejected");
-    expect(result.reason.message).toMatch(/outside the configured namespace/);
-  }
-  expect(send).not.toHaveBeenCalled();
-});
-
-test.each(["tracks", "uploads", "phm/rollout", " pilot", ".."])(
-  "rejects an ambiguous storage namespace %s",
-  (prefix) => {
-    expect(() => new S3Service({ ...localEnvironment, STORAGE_KEY_PREFIX: prefix }))
-      .toThrow("STORAGE_KEY_PREFIX");
-  },
-);

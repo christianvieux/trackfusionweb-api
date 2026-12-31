@@ -2,7 +2,6 @@ import {
   browserOriginSettingName,
   parseBrowserOriginList,
 } from "./browserOrigins.js";
-import { storageKeyPrefix } from "./storageNamespace.js";
 import { resolveCookieNames } from "./cookieNames.js";
 
 const REQUIRED_ENVIRONMENT_VARIABLES = [
@@ -102,7 +101,6 @@ export function validateEnvironment() {
   }
 
   resolveCookieNames();
-  storageKeyPrefix(process.env);
   if (process.env.REQUIRE_MANAGED_SCHEMA !== undefined
     && !["true", "false"].includes(process.env.REQUIRE_MANAGED_SCHEMA)) {
     throw new Error("REQUIRE_MANAGED_SCHEMA must be true or false");

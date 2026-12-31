@@ -1,5 +1,4 @@
 import express from "express";
-import { belongsToUserUpload } from "../services/s3Service.js";
 import path from "path";
 import { audioAnalysisQueue, audioQueue } from '../queue/audioQueue.js';
 import { authenticateToken } from "../middlewares/authMiddleware.js";
@@ -70,7 +69,7 @@ router.post("/analyze", async (req, res) => {
     }
 
     const { trackUrl, bpmRange } = value;
-    if (!belongsToUserUpload(trackUrl.key, req.user.id)) {
+    if (!trackUrl.key.startsWith(`uploads/${req.user.id}/`)) {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 

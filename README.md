@@ -332,6 +332,28 @@ At runtime use the `trackfusionweb` login and set `REQUIRE_MANAGED_SCHEMA=true`.
 The API then checks schema migrations and runtime privileges before listening.
 The schema-owner connection belongs in the maintenance environment.
 
+## Reviewing detached media
+
+Track removal deletes the database row before attempting storage cleanup.
+Profile replacement commits the new reference before cleaning the old one.
+Both paths keep referenced media and leave failed storage deletions for
+operator review.
+
+Run `node scripts/reconcileMedia.js --user 123` with the application's
+database, Redis, and storage configuration to review one account's existing
+object folders. Use read-only access and pause new media writes while collecting
+and reviewing results. The report lists only unreferenced keys at least
+24 hours old. It holds unreferenced objects while any media queue has
+pending or failed jobs, and fails if a folder exceeds 1,000 objects or
+a required dependency cannot be read. Keep the output private. Before any
+separately authorized cleanup, recheck the objects against fresh results
+and resolve any jobs that may still need them.
+
+The API has no account-deletion endpoint. After an independently authorized
+account removal, use its numeric ID with the same review command to locate
+detached tracks, covers, profile images, and uploads. Keep Redis job recovery
+state available for the review.
+
 ## Troubleshooting
 
 ### The health link does not open

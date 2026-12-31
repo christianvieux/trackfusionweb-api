@@ -1,6 +1,7 @@
 import { queryToDatabase } from '../services/dbService.js';
 import NodeCache from 'node-cache';
 import { s3Service } from '../services/s3Service.js';
+import { deleteDetachedMedia } from "../services/mediaCleanup.js";
 import { authorizeTrackArtworkList } from '../services/mediaUrlService.js';
 import { getTrackCollectionPage } from '../services/trackCollectionService.js';
 const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
@@ -105,34 +106,20 @@ export async function updateTrack(trackId, properties) {
   }
 }
 
-// Delete a track from database by ID
-export async function deleteTrackFromDatabase(trackId) {
-  const query = `DELETE FROM tracks WHERE id = $1 RETURNING *`;
-  const values = [trackId];
+export async function deleteTrack(trackId, userId) {
+  const { rows: [track] } = await queryToDatabase(
+    "DELETE FROM tracks WHERE id = $1 AND creator_id = $2 RETURNING *",
+    [trackId, userId],
+  );
+  if (!track) return undefined;
 
-  const result = await queryToDatabase(query, values);
-  return result.rows[0];
-}
-
-// Delete a track (Database and s3) by ID
-export async function deleteTrack(trackId) {
-  const track = await getTrack(trackId);
-  if (!track) {
-    throw new Error('Track not found');
-  }
-  try {
-    // Delete the track file from S3
-    await s3Service.deleteFile(s3Service.getKeyFromPublicUrl(track.url))
-
-    // Delete the cover image from S3
-    if (track.image_url) {
-      await s3Service.deleteFile(s3Service.getKeyFromPublicUrl(track.image_url));
-    }
-    // Delete the track from the database
-    return await deleteTrackFromDatabase(trackId);
-  } catch (error) {
-    throw error;
-  }
+  // Remove live references before touching objects. A failed S3 request then
+  // leaves an orphan for reconciliation instead of a broken playable track.
+  await Promise.all([
+    deleteDetachedMedia(track.url, "tracks", userId),
+    deleteDetachedMedia(track.image_url, "covers", userId),
+  ]);
+  return track;
 }
 
 // Get public tracks

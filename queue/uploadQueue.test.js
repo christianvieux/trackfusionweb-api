@@ -67,3 +67,20 @@ test("a retry cannot overwrite a profile image committed by a newer job", async 
   expect(queryToDatabase).not.toHaveBeenCalled();
   expect(s3Service.deleteFile).toHaveBeenCalledWith("uploads/7/new.png");
 });
+
+test("profile replacement keeps the new image and finishes even if deleting the old object fails", async () => {
+  const job = profileJob();
+  getUserById.mockResolvedValue({ profile_picture_url: "profiles/7/original.png" });
+  s3Service.generateSecureUrl.mockResolvedValue("https://storage.example/new.png");
+  queryToDatabase.mockResolvedValueOnce({ rowCount: 1 }).mockResolvedValueOnce({ rows: [] });
+  s3Service.deleteFile.mockRejectedValueOnce(new Error("fixture S3 unavailable"));
+  const log = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(processProfile(job)).resolves.toBe("https://storage.example/new.png");
+    expect(queryToDatabase.mock.calls[0][1]).toEqual([7, "profiles/7/new.png", "profiles/7/original.png"]);
+    expect(s3Service.deleteFile.mock.calls).toEqual([["profiles/7/original.png"], ["uploads/7/new.png"]]);
+    expect(log).toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
+});

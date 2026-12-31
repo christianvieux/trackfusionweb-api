@@ -3,6 +3,7 @@ import path from "path";
 import { createQueue } from "./createQueue.js";
 import { audioService } from "../services/audioService.js";
 import { imageService } from "../services/imageService.js";
+import { deleteDetachedMedia } from "../services/mediaCleanup.js";
 import { s3Service } from "../services/s3Service.js";
 import { uploadTrackToDatabase } from "../controllers/trackController.js";
 import { queryToDatabase, withTransaction } from "../services/dbService.js";
@@ -249,10 +250,7 @@ profilePictureUploadQueue.process("profile-picture", async (job) => {
 
     completed = true;
     if (previous && updated.rowCount) {
-      const oldKey = s3Service.getKeyFromPublicUrl(previous);
-      await s3Service.deleteFile(oldKey).catch(() => {
-        console.error("Unable to delete previous profile picture");
-      });
+      await deleteDetachedMedia(previous, "profiles", userId);
     }
     await job.progress("Upload complete!");
     return signedUrl;

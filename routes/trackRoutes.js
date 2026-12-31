@@ -213,19 +213,9 @@ router.delete("/:id", authenticateToken, async (req, res) => {
   const userId = req.user.id;
 
   try {
-    const track = await getTrack(trackId);
-    if (!track || track.creator_id !== userId) {
+    const deletedTrack = await deleteTrack(trackId, userId);
+    if (!deletedTrack) {
       return res.status(404).json({ error: "Track not found or access denied" });
-    }
-
-    const deletedTrack = await deleteTrack(trackId);
-
-    if (deletedTrack) {
-      console.log(`User ${userId} deleted track: ${deletedTrack}`);
-    } else {
-      return res
-        .status(404)
-        .json({ error: "Track not found or access denied" });
     }
 
     console.log(`User ${userId} deleted track: ${trackId}`);

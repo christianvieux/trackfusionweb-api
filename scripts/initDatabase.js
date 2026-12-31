@@ -1,5 +1,6 @@
 import { loadSecretFiles } from "../utils/secretFiles.js";
-import { readFile, readdir } from "fs/promises";
+import { readFile } from "fs/promises";
+import { migrationFiles } from "../utils/databaseSchema.js";
 import dotenv from "dotenv";
 import pg from "pg";
 
@@ -13,15 +14,27 @@ if (!process.env.DATABASE_URL) {
 
 const schema = await readFile(new URL("../init_database.sql", import.meta.url), "utf8");
 const migrationsDirectory = new URL("../migrations/", import.meta.url);
-const migrationNames = (await readdir(migrationsDirectory))
-  .filter((name) => name.endsWith(".sql"))
-  .sort();
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const migrationNames = await migrationFiles();
+const managed = process.argv.includes("--managed");
+const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  ...(managed && { connectionTimeoutMillis: 5000, statement_timeout: 120_000 }),
+});
 let client;
 
 try {
   client = await pool.connect();
   await client.query("BEGIN");
+  if (managed) {
+    const { rows: [identity] } = await client.query(`
+      SELECT current_user = 'trackfusionweb_schema'
+        AND current_database() = 'trackfusionweb_db'
+        AND pg_get_userbyid(datdba) = current_user AS valid
+      FROM pg_database WHERE datname = current_database()
+    `);
+    if (!identity.valid) throw new Error("Managed initialization requires the provisioned schema owner");
+    await client.query("SET LOCAL lock_timeout = '15s'");
+  }
   await client.query(
     "SELECT pg_advisory_xact_lock(hashtext('trackfusionweb_schema_init')::bigint)",
   );
@@ -45,6 +58,13 @@ try {
       [name],
     );
   }
+  if (managed) {
+    await client.query(`
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO trackfusionweb;
+      GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO trackfusionweb;
+      REVOKE INSERT, UPDATE, DELETE ON public.schema_migrations FROM trackfusionweb;
+    `);
+  }
   await client.query("COMMIT");
   console.log("TrackFusionWeb database schema initialized successfully");
 } catch (error) {
@@ -55,7 +75,7 @@ try {
       // Preserve the original initialization error below.
     }
   }
-  console.error("Unable to initialize TrackFusionWeb database:", error.message);
+  console.error("Unable to initialize TrackFusionWeb database:", managed ? (error.code || error.message) : error.message);
   process.exitCode = 1;
 } finally {
   client?.release();

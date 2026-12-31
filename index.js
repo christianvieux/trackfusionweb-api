@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import { validateEnvironment } from "./utils/loadEnv.js";
 
+import { verifyManagedSchema } from "./utils/databaseSchema.js";
 import { prepareAnalysisScratch } from "./utils/analysisScratch.js";
 import { loadSecretFiles } from "./utils/secretFiles.js";
 import { createReadinessCheck, drainApplication, listenForShutdownChecks } from "./utils/lifecycle.js";
@@ -42,6 +43,7 @@ async function startServer() {
   const { default: databasePool, verifyDatabaseConnection } = await import("./services/dbService.js");
 
   await verifyDatabaseConnection();
+  if (process.env.REQUIRE_MANAGED_SCHEMA === "true") await verifyManagedSchema(databasePool);
   console.log("PostgreSQL connection verified");
 
   const redisClient = createClient({ url: process.env.REDIS_URL });

@@ -313,6 +313,31 @@ Run these commands from the API folder.
 > and permanently deletes its local database, uploaded files, and captured
 > emails. Most people should use `docker compose down` instead.
 
+## Installing on retained databases
+
+Provision a PostgreSQL database named `trackfusionweb_db` with separate login
+roles for schema ownership and application access. With a local administrative
+connection and protected provisioning credentials,
+`scripts/provisionManagedDatabase.sql` creates these roles and the database.
+Use `psql -X -v ON_ERROR_STOP=1` with the script and supply
+`TRACKFUSION_SCHEMA_PASSWORD` and `TRACKFUSION_RUNTIME_PASSWORD` privately.
+Run `npm run db:init -- --managed` in a separate maintenance process with
+`DATABASE_URL_FILE` referring to the schema-owner connection. The initializer
+locks the database and applies schema changes and runtime grants in one
+transaction. Retry the same initialization after an interrupted transaction.
+Use the same maintenance process for later schema changes after stopping API
+consumers.
+
+At runtime use the `trackfusionweb` login and set `REQUIRE_MANAGED_SCHEMA=true`.
+The API then checks schema migrations and runtime privileges before listening.
+The schema-owner connection belongs in the maintenance environment.
+
+For a fresh database sharing an existing media bucket, set
+`STORAGE_KEY_PREFIX` to a new lowercase namespace such as `phm-pilot`. Keep the
+same namespace across restarts and release changes. Scope the workload's S3
+object permissions to that namespace. Leaving the setting unset preserves the
+existing object keys.
+
 ## Troubleshooting
 
 ### The health link does not open

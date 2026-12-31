@@ -2,6 +2,7 @@ import {
   browserOriginSettingName,
   parseBrowserOriginList,
 } from "./browserOrigins.js";
+import { storageKeyPrefix } from "./storageNamespace.js";
 import { resolveCookieNames } from "./cookieNames.js";
 
 const REQUIRED_ENVIRONMENT_VARIABLES = [
@@ -101,6 +102,11 @@ export function validateEnvironment() {
   }
 
   resolveCookieNames();
+  storageKeyPrefix(process.env);
+  if (process.env.REQUIRE_MANAGED_SCHEMA !== undefined
+    && !["true", "false"].includes(process.env.REQUIRE_MANAGED_SCHEMA)) {
+    throw new Error("REQUIRE_MANAGED_SCHEMA must be true or false");
+  }
   const apiBasePath = process.env.API_BASE_PATH || "";
   if (apiBasePath && !/^(?:\/[A-Za-z0-9_-]+)+$/.test(apiBasePath)) {
     throw new Error("API_BASE_PATH must be an absolute path without a trailing slash");

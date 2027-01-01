@@ -505,6 +505,32 @@ Artwork must be at least 64 × 64 pixels and is rejected above the worker's
 40-megapixel decode ceiling. The API checks trusted object metadata again before
 queueing and processing; deterministic validation failures are not retried.
 
+## Finding your way through the API
+
+Start with [index.js](index.js) for startup and shutdown. It checks the
+configuration and connects to PostgreSQL and Redis before loading
+[app.js](app.js). To trace a request, find its URL prefix in `app.js`, then
+open the matching file in [routes/](routes/). The order of the middleware
+determines which checks run before the handler.
+
+| If you need to change | Start here |
+| --- | --- |
+| Login, cookies or session rotation | [Auth controller](controllers/authController.js) and [authentication middleware](middlewares/authMiddleware.js) |
+| Verification codes and registration grants | [OTP service](services/otpService.js) and [registration service](services/registrationService.js) |
+| Password reset links and password changes | [Password service](services/passwordService.js) |
+| Track visibility, favorites or pagination | [Individual tracks](services/trackService.js) and [track collections](services/trackCollectionService.js) |
+| Upload limits or request fields | [Upload constraints](utils/uploadConstraints.js) and [track request schemas](utils/trackUploadRequest.js) |
+| Job IDs, retries or upload failure messages | [Upload job policy](queue/uploadJobPolicy.js) |
+| Tempo and key analysis | [Analysis worker](queue/audioAnalysisQueue.js) and [Python analysis functions](python/scripts/analysis_features.py) |
+
+For example, a track upload crosses several files. The [signing route](routes/awsRoutes.js)
+issues a URL for a temporary object. After the browser uploads it, the
+[upload route](routes/uploadRoutes.js) checks ownership and size and queues
+the job. The [worker](queue/uploadQueue.js) validates the downloaded bytes.
+[Finalization](services/uploadFinalization.js) checks for a previous attempt
+under the same owner lock used by [cleanup](services/mediaCleanup.js).
+That second lookup matters if another worker saved the track during validation.
+
 ## Tests and project checks
 
 > This section is for contributors. You do not need these commands just to run
@@ -523,6 +549,16 @@ docker compose exec -T api node scripts/verifyDatabase.js
 | `npm test -- --runInBand` | Runs the automated tests one at a time |
 | `npm run smoke` | Makes safe requests to the API at `LOCAL_API_PORT` to confirm it responds correctly |
 | `verifyDatabase.js` | Confirms that the local database has the expected structure |
+
+JavaScript tests sit beside the modules they cover. With the Python
+dependencies installed, run `venv/bin/python -m unittest discover -s python/scripts`
+for the analyzer and conversion tests.
+
+For a local end-to-end check, run `npm run registration:verify` against a
+disposable development stack with Mailpit and FFmpeg available. The script
+creates accounts, uploads media, and submits feedback. It also exercises
+password resets, session rotation, and privacy changes. These checks share
+browser cookies and run in order.
 
 GitHub Actions also runs the test suite, dependency audit, database checks,
 Docker build, and infrastructure checks on pushes and pull requests.

@@ -409,7 +409,7 @@ data "aws_iam_policy_document" "terraform_apply" {
       "ec2:StartInstances",
       "ec2:StopInstances",
     ]
-    resources = [aws_instance.api.arn]
+    resources = ["arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${local.retained_api_instance_id}"]
   }
 
   statement {

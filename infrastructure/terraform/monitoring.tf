@@ -28,7 +28,7 @@ resource "aws_cloudwatch_metric_alarm" "instance_status" {
   ok_actions          = var.monitoring_alert_email == "" ? [] : [aws_sns_topic.alerts[0].arn]
 
   dimensions = {
-    InstanceId = aws_instance.api.id
+    InstanceId = local.retained_api_instance_id
   }
 }
 
@@ -48,6 +48,6 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   ok_actions          = var.monitoring_alert_email == "" ? [] : [aws_sns_topic.alerts[0].arn]
 
   dimensions = {
-    InstanceId = aws_instance.api.id
+    InstanceId = local.retained_api_instance_id
   }
 }

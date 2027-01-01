@@ -19,9 +19,26 @@ function section(start, end) {
 test("keeps production manual and serial without cancelling an apply", () => {
   expect(workflow).toContain("github.event_name != 'workflow_dispatch'");
   expect(workflow).toContain("github.ref != 'refs/heads/main'");
-  expect(workflow).toContain(
-    "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
+  const preflight = section("  production-preflight:", "  terraform-plan:");
+  expect(preflight).toContain("github.event_name == 'workflow_dispatch' &&");
+  expect(preflight).toContain("github.ref == 'refs/heads/main' &&");
+  expect(preflight).toContain("inputs.operation == 'deploy-standalone' || inputs.operation == 'retire-legacy-ec2'");
+});
+
+test("requires opt-in and deploys only to the provisioned standalone target", () => {
+  const plan = section("  terraform-plan:", "  terraform-apply:");
+  const deploy = workflow.slice(workflow.indexOf("  deploy:"));
+
+  expect(workflow).toMatch(/operation:\s+description: .+\s+type: choice\s+default: verify/);
+  expect(plan).toContain("TF_VAR_enable_standalone_ec2: ${{ inputs.operation == 'deploy-standalone' && 'true' || 'false' }}");
+  expect(plan).toContain(".planned_values.outputs.api_instance_id.value");
+  expect(plan).toContain(".planned_values.outputs.api_public_ip.value");
+  expect(plan.indexOf("node scripts/terraformDeployment.js analyze")).toBeLessThan(
+    plan.indexOf(".planned_values.outputs.api_instance_id.value"),
   );
+  expect(deploy).toContain("inputs.operation == 'deploy-standalone' &&");
+  expect(deploy).toContain("INSTANCE_ID: ${{ needs.terraform-plan.outputs.instance_id }}");
+  expect(deploy).toContain(' --resolve "${API_DOMAIN}:443:${STANDALONE_IP}"');
 });
 
 test("checks enforceable GitHub protections before any production AWS role", () => {
@@ -43,8 +60,20 @@ test("uses distinct OIDC roles and a reviewer-gated apply environment", () => {
 
   expect(plan).toContain("TrackFusionWeb-GitHub-Terraform-Plan_Role");
   expect(apply).toContain("TrackFusionWeb-GitHub-Terraform-Apply_Role");
-  expect(apply).toContain("name: production-infrastructure");
+  expect(apply).toContain("'production-legacy-retirement' || 'production-infrastructure'");
+  expect(apply).toContain("'TrackFusionWeb-GitHub-Legacy-Retirement_Role' || 'TrackFusionWeb-GitHub-Terraform-Apply_Role'");
   expect(deploy).toContain("TrackFusionWeb-GitHub-Deploy_Role");
+});
+
+test("verifies live retirement targets after plan validation and before applying", () => {
+  const apply = section("  terraform-apply:", "  deploy:");
+  const retirement = 'node scripts/terraformDeployment.js verify-retirement';
+  const liveCheck = apply.indexOf(`${retirement} "$plan_json"`);
+  const applyCommand = apply.indexOf("terraform -chdir=infrastructure/terraform apply");
+
+  expect(liveCheck).toBeGreaterThan(apply.indexOf('node scripts/terraformDeployment.js analyze "$plan_json"'));
+  expect(liveCheck).toBeLessThan(applyCommand);
+  expect(apply.lastIndexOf(retirement)).toBeGreaterThan(applyCommand);
 });
 
 test("saves, safety-checks, and encrypts the real plan without publishing plaintext", () => {

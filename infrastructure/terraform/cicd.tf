@@ -134,7 +134,7 @@ data "aws_iam_policy_document" "github_deploy" {
     actions = ["ssm:SendCommand"]
     resources = [
       "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:document/TrackFusionWeb-Deploy",
-      "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${aws_instance.api.id}",
+      "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${local.retained_api_instance_id}",
     ]
   }
 

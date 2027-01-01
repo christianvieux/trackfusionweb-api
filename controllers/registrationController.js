@@ -18,7 +18,7 @@ export async function register(req, res) {
     });
 
     delete req.session.registration;
-    const sessionUser = establishUserSession(req, res, user);
+    const sessionUser = await establishUserSession(req, res, user);
     return res.status(201).json({
       result: user,
       user: sessionUser,

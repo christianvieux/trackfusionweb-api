@@ -7,7 +7,7 @@ import { deleteDetachedMedia, lockMediaOwner } from "../services/mediaCleanup.js
 import { s3Service } from "../services/s3Service.js";
 import { uploadTrackToDatabase } from "../controllers/trackController.js";
 import { queryToDatabase, withTransaction } from "../services/dbService.js";
-import { getUserById } from '../controllers/userController.js';
+import { getUserById } from '../services/userService.js';
 import { cleanupFiles } from '../utils/cleanup.js';
 import { getUploadConstraints } from '../utils/uploadConstraints.js';
 import { safeUploadFailure } from '../utils/trackUploadRequest.js';
@@ -221,7 +221,7 @@ profilePictureUploadQueue.process("profile-picture", async (job) => {
         [userId, finalKey, previous],
       );
       if (!updated.rowCount) {
-        if ((await getUserById(userId))?.profile_picture_url === finalKey) {
+        if ((await getUserById(userId, query))?.profile_picture_url === finalKey) {
           return s3Service.generateSecureUrl(finalKey);
         }
         await job.update({ ...job.data, failure: { permanent: true } });

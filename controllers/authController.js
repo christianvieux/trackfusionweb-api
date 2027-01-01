@@ -1,16 +1,15 @@
 // controllers/authController.js
 import { queryToDatabase, withTransaction } from "../services/dbService.js";
-import { comparePassword } from "../utils/passwordUtils.js";
+import { promisify } from "node:util";
+import { comparePassword, hashPassword } from "../utils/passwordUtils.js";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
-import { getUserInfo, getUserById } from "../controllers/userController.js";
+import { getUserInfo } from "../services/userService.js";
 import {
   sendPasswordChangedEmail,
   sendPasswordResetEmail,
 } from "../services/emailService.js";
 import { normalizeEmail } from "../utils/emailUtils.js";
-import { hashPassword } from "../utils/passwordUtils.js";
-import bcrypt from "bcrypt";
 import Joi from 'joi';
 import { clearCookieOptions, tokenCookieOptions } from "../utils/cookieOptions.js";
 import { resolveCookieNames } from "../utils/cookieNames.js";
@@ -30,23 +29,23 @@ function logEmailFailure(message, error) {
   });
 }
 
-export function establishUserSession(req, res, userData) {
-  // Generate JWT token
-  const token = jwt.sign({ id: userData.id }, process.env.JWT_SECRET, {
-    expiresIn: "1h",
-  });
+export async function establishUserSession(req, res, { id, username, email }) {
+  const token = jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "1h" });
+  const user = { id, username, email };
 
-  // Set the JWT token in the cookie with security flags
+  // Rotate the anonymous or previous account's session and wait for Redis
+  // before issuing either credential.
+  await promisify(req.session.regenerate).call(req.session);
+  req.session.user = user;
+  try {
+    await promisify(req.session.save).call(req.session);
+  } catch (error) {
+    // Prevent express-session from retrying the write on the error response.
+    req.session = null;
+    throw error;
+  }
   res.cookie(tokenCookieName, token, tokenCookieOptions);
-
-  // Set the user data in the session
-  req.session.user = {
-    id: userData.id,
-    username: userData.username,
-    email: userData.email,
-  };
-  
-  return req.session.user;
+  return user;
 }
 
 export async function login(req, res) {
@@ -86,14 +85,11 @@ export async function login(req, res) {
       return res.status(401).json({ error: "The password you entered is incorrect. Please try again or reset your password if you’ve forgotten it." });
     }
 
-    // Excluding the password (sensitive info)
-    delete user.password_hash;
-
-    const sessionUser = establishUserSession(req, res, user);
+    const sessionUser = await establishUserSession(req, res, user);
     return res.status(200).json({ message: "Login successful", user: sessionUser });
   } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: error.message });
+    console.error("Unable to log in", { code: error.code });
+    return res.status(500).json({ error: "Unable to log in" });
   }
 }
 
@@ -314,15 +310,11 @@ export async function verifyResetToken(req, res) {
   }
 }
 
-export async function updateUserPassword(userId, hashedPassword) {
-  await queryToDatabase('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hashedPassword]);
-}
-
 export async function updatePassword(req, res) {
   const { currentPassword, newPassword } = req.body;
   const userId = req.user.id;
 
-  if (!currentPassword || !newPassword) {
+  if (typeof currentPassword !== "string" || !currentPassword || !newPassword) {
     return res.status(400).json({ error: "User ID, current password, and new password are required" });
   }
 
@@ -332,24 +324,35 @@ export async function updatePassword(req, res) {
   }
 
   try {
-    const user = await getUserById(userId);
+    const { rows: [user] } = await queryToDatabase(
+      "SELECT password_hash FROM users WHERE id = $1",
+      [userId],
+    );
 
     if (!user) {
       return res.status(404).json({ error: "User not found" });
     }
 
-    const isMatch = await bcrypt.compare(currentPassword, user.password_hash);
+    const isMatch = await comparePassword(currentPassword, user.password_hash);
 
     if (!isMatch) {
       return res.status(401).json({ error: "Current password is incorrect" });
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await updateUserPassword(userId, hashedPassword);
+    // A reset or another password change can finish while bcrypt runs.
+    const hashedPassword = await hashPassword(newPassword);
+    const { rowCount } = await queryToDatabase(
+      `UPDATE users SET password_hash = $2, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND password_hash = $3`,
+      [userId, hashedPassword, user.password_hash],
+    );
+    if (!rowCount) {
+      return res.status(401).json({ error: "Current password is incorrect" });
+    }
 
     return res.status(200).json({ message: "Password updated successfully" });
   } catch (error) {
-    console.error(error);
+    console.error("Unable to change password", { code: error.code });
     return res.status(500).json({ error: "Server error" });
   }
 }

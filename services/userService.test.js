@@ -3,12 +3,7 @@ const mockQueryToDatabase = jest.fn();
 jest.mock("../services/dbService.js", () => ({
   queryToDatabase: (...args) => mockQueryToDatabase(...args),
 }));
-jest.mock("../services/mediaUrlService.js", () => ({
-  authorizeMediaReference: jest.fn(),
-  authorizeTrackArtworkList: jest.fn(),
-}));
-
-import { getUserInfo } from "./userController.js";
+import { getUserInfo } from "./userService.js";
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -27,7 +22,7 @@ test("loads only the account row needed for authentication", async () => {
 
   expect(mockQueryToDatabase).toHaveBeenCalledTimes(1);
   expect(mockQueryToDatabase).toHaveBeenCalledWith(
-    "SELECT * FROM users WHERE LOWER(email) = $1",
+    "SELECT id, username, email, password_hash FROM users WHERE LOWER(email) = $1 LIMIT 1",
     ["listener@example.com"],
   );
   expect(user).not.toHaveProperty("favoriteTracks");

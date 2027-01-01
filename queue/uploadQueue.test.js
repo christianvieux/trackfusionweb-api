@@ -1,5 +1,5 @@
 import { profilePictureUploadQueue } from "./uploadQueue.js";
-import { getUserById } from "../controllers/userController.js";
+import { getUserById } from "../services/userService.js";
 import { queryToDatabase } from "../services/dbService.js";
 import { enqueueMediaDeletion } from "./mediaCleanupQueue.js";
 import { s3Service } from "../services/s3Service.js";
@@ -8,7 +8,7 @@ jest.mock("./createQueue.js", () => ({
   createQueue: () => ({ process: jest.fn() }),
 }));
 jest.mock("../controllers/trackController.js", () => ({}));
-jest.mock("../controllers/userController.js", () => ({ getUserById: jest.fn() }));
+jest.mock("../services/userService.js", () => ({ getUserById: jest.fn() }));
 jest.mock("../services/dbService.js", () => {
   const query = jest.fn();
   return { queryToDatabase: query, withTransaction: callback => callback(query) };

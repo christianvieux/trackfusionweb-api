@@ -2,7 +2,7 @@
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv'; dotenv.config();  // Load environment variables from .env file
 import { resolveCookieNames } from "../utils/cookieNames.js";
-import { getUserById } from '../controllers/userController.js';
+import { getUserById } from '../services/userService.js';
 
 async function attachAuthenticatedUser(req, res, next, userId) {
   const user = await getUserById(userId);
@@ -21,53 +21,25 @@ async function attachAuthenticatedUser(req, res, next, userId) {
 const { token: tokenCookieName } = resolveCookieNames();
 
 export async function authenticateToken(req, res, next) {
-  // if (1+1 == 2) {
-  //   req.user = {id: 50}
-  //   req.session.user = {
-  //     id: 59,
-  //     username: 'test_1',
-  //     email: 'test@test.com',
-  //   };
-  //   return next()
-  // }
+  let userId = req.session?.user?.id;
+  if (!userId) {
+    const token = req.cookies?.[tokenCookieName];
+    if (!token) return res.status(401).json({ error: 'Access denied: No token provided' });
 
-  const sessionUserId = req.session?.user?.id;
-
-  // Browser clients use the server-side session as their source of truth.
-  // Accept it here so /auth/session and protected routes cannot disagree merely
-  // because the redundant JWT cookie is absent.
-  if (sessionUserId) {
     try {
-      return await attachAuthenticatedUser(req, res, next, sessionUserId);
+      userId = jwt.verify(token, process.env.JWT_SECRET).id;
     } catch (error) {
-      console.error('Error authenticating session:', error);
-      return res.status(500).json({ error: 'Unable to verify the current session' });
+      if (error instanceof jwt.TokenExpiredError) {
+        return res.status(401).json({ error: 'Token expired. Please log in again.' });
+      }
+      return res.status(403).json({ error: 'Invalid token. Please log in again to authenticate.' });
     }
-  }
-
-  const token = req.cookies?.[tokenCookieName];
-
-  if (!token) {
-    return res.status(401).json({ error: 'Access denied: No token provided' });
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    return await attachAuthenticatedUser(req, res, next, decoded.id);
+    return await attachAuthenticatedUser(req, res, next, userId);
   } catch (error) {
-    // Handle specific JWT validation errors
-    if (error instanceof jwt.TokenExpiredError) {
-      // Token is expired
-      return res.status(401).json({ error: 'Token expired. Please log in again.' });
-    }
-
-    if (error instanceof jwt.JsonWebTokenError) {
-      // Invalid token or signature mismatch
-      return res.status(403).json({ error: 'Invalid token. Please log in again to authenticate.' });
-    }
-
-    // Generic catch for any other JWT-related errors
-    console.error('Error authenticating token:', error);
-    return res.status(403).json({ error: 'Invalid token: The provided token is either expired or not valid. Please log in again to authenticate.' })
+    console.error("Unable to verify session", { code: error.code });
+    return res.status(500).json({ error: 'Unable to verify the current session' });
   }
 }

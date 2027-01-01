@@ -6,7 +6,7 @@ import { once } from "node:events";
 const mockGetUserInfo = jest.fn();
 const mockGetUserById = jest.fn();
 
-jest.mock("../controllers/userController.js", () => ({
+jest.mock("../services/userService.js", () => ({
   getUserInfo: (...args) => mockGetUserInfo(...args),
   getUserById: (...args) => mockGetUserById(...args),
 }));
@@ -95,9 +95,21 @@ test.each([
     expect(unauthenticated.status).toBe(401);
     await unauthenticated.json();
 
+    const relogin = await request("/auth/login", {
+      method: "POST",
+      cookie: sessionCookie,
+      body: { email: user.email, password: "fixture-password" },
+    });
+    const replacement = relogin.headers.getSetCookie()
+      .find(cookie => cookie.startsWith(sessionName + "=")).split(";")[0];
+    expect(replacement).not.toBe(sessionCookie);
+    expect((await relogin.json()).user).toEqual(user);
+    const previous = await request("/auth/session", { cookie: sessionCookie });
+    expect(await previous.json()).toEqual({ user: null });
+
     const logout = await request("/auth/logout", {
       method: "POST",
-      cookie: sessionCookie + "; " + tokenCookie,
+      cookie: replacement + "; " + tokenCookie,
     });
     expect(logout.status).toBe(200);
     await logout.json();
@@ -115,7 +127,7 @@ test.each([
       expect(/; Secure/.test(cookie)).toBe(secure);
       expect(cookie).not.toMatch(/; Domain=/i);
     }
-    const afterLogout = await request("/auth/session", { cookie: sessionCookie });
+    const afterLogout = await request("/auth/session", { cookie: replacement });
     expect(await afterLogout.json()).toEqual({ user: null });
   } finally {
     await new Promise((resolve) => server.close(resolve));

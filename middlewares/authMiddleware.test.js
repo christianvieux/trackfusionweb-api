@@ -1,6 +1,6 @@
 const mockGetUserById = jest.fn();
 
-jest.mock("../controllers/userController.js", () => ({
+jest.mock("../services/userService.js", () => ({
   getUserById: (...args) => mockGetUserById(...args),
 }));
 

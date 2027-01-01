@@ -2,9 +2,9 @@
 import express from "express";
 import {
   getPublicUserInfoFromId,
-  isEmailRegistered,
   updateCurrentUserAvatar,
 } from "../controllers/userController.js";
+import { isEmailRegistered } from "../services/userService.js";
 import { register } from "../controllers/registrationController.js";
 import { otpLimiter } from "../middlewares/limiterConfig.js";
 import { databaseId, formatValidationError } from '../utils/validationsUtils.js';

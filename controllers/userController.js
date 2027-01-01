@@ -1,48 +1,7 @@
 // controllers/userController.js
 import { queryToDatabase } from '../services/dbService.js';
-import { normalizeEmail } from '../utils/emailUtils.js';
 import { authorizeMediaReference } from '../services/mediaUrlService.js';
 import { saveAvatarForUser, validateAvatarConfig } from '../services/avatarService.js';
-
-export async function updateUserOnDatabase(userId, properties) {
-  const query = `UPDATE users SET ${Object.keys(properties).map((key, index) => `${key} = $${index + 2}`).join(', ')} WHERE id = $1 RETURNING *`;
-  const values = [userId, ...Object.values(properties)];
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
-}
-
-export async function getUserInfo(email) {
-  try {
-    const query = "SELECT * FROM users WHERE LOWER(email) = $1";
-    const result = await queryToDatabase(query, [normalizeEmail(email)]);
-
-    if (result.rows.length === 0) {
-      return null;
-    }
-
-    return result.rows[0];
-  } catch (error) {
-    console.error("Error fetching user info:", error);
-    throw error;
-  }
-}
-
-export async function isEmailRegistered(email) {
-  const result = await queryToDatabase(
-    "SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1",
-    [normalizeEmail(email)],
-  );
-  return result.rows.length > 0;
-}
-
-export async function getUserById(userId) {
-  const result = await queryToDatabase('SELECT * FROM users WHERE id = $1', [userId]);
-  return result.rows[0];
-}
 
 export async function getPublicUserInfoFromId(userId) {
   const query = `
@@ -63,18 +22,11 @@ export async function getPublicUserInfoFromId(userId) {
       FROM users
       LEFT JOIN user_avatars ON user_avatars.user_id = users.id
      WHERE users.id = $1`;
-  const values = [userId];
-
-  try {
-    const result = await queryToDatabase(query, values);
-    const user = result.rows[0];
-    if (user?.profile_picture_url) {
-      user.profile_picture_url = await authorizeMediaReference(user.profile_picture_url);
-    }
-    return user;
-  } catch (error) {
-    throw error;
+  const { rows: [user] } = await queryToDatabase(query, [userId]);
+  if (user?.profile_picture_url) {
+    user.profile_picture_url = await authorizeMediaReference(user.profile_picture_url);
   }
+  return user;
 }
 
 export async function updateCurrentUserAvatar(req, res) {

@@ -254,7 +254,7 @@ test("requires explicit credentials and endpoints for local compatible storage",
   process.env.STORAGE_PROVIDER = "s3-compatible";
 
   expect(() => validateEnvironment()).toThrow(
-    "STORAGE_ENDPOINT is required for s3-compatible storage",
+    "Missing required environment variable: STORAGE_ENDPOINT",
   );
 });
 
@@ -349,4 +349,9 @@ test.each([
 test("rejects colliding session and JWT cookie names", () => {
   process.env.SESSION_COOKIE_NAME = "token";
   expect(() => validateEnvironment()).toThrow(/distinct cookie names/);
+});
+
+test("rejects blank storage overrides even with the AWS compatibility names configured", () => {
+  process.env.STORAGE_BUCKET = "  ";
+  expect(() => validateEnvironment()).toThrow(/STORAGE_BUCKET/);
 });

@@ -16,6 +16,7 @@ import path from "path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
+import { resolveStorageConfig } from "../utils/storageConfig.js";
 import { resolveStorageBrowserOrigins } from "../utils/browserOrigins.js";
 
 const FileConfig = {
@@ -28,64 +29,6 @@ const FileConfig = {
       `profiles/${userId}/${fileName}`,
   },
 };
-
-function requiredValue(environment, name) {
-  const value = environment[name]?.trim();
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
-  return value;
-}
-
-function normalizeEndpoint(value, name) {
-  let endpoint;
-  try {
-    endpoint = new URL(value);
-  } catch {
-    throw new Error(`${name} must be a valid HTTP(S) URL`);
-  }
-  if (!["http:", "https:"].includes(endpoint.protocol)) {
-    throw new Error(`${name} must be a valid HTTP(S) URL`);
-  }
-  endpoint.pathname = endpoint.pathname.replace(/\/$/, "");
-  return endpoint.toString().replace(/\/$/, "");
-}
-
-export function resolveStorageConfig(environment = process.env) {
-  const provider = requiredValue(environment, "STORAGE_PROVIDER");
-  if (!["aws-s3", "s3-compatible"].includes(provider)) {
-    throw new Error("STORAGE_PROVIDER must be aws-s3 or s3-compatible");
-  }
-
-  const region =
-    environment.STORAGE_REGION?.trim() || requiredValue(environment, "AWS_REGION");
-  const bucket =
-    environment.STORAGE_BUCKET?.trim() || requiredValue(environment, "AWS_S3_BUCKET");
-
-  if (provider === "aws-s3") {
-    return { provider, region, bucket, forcePathStyle: false };
-  }
-
-  const endpoint = normalizeEndpoint(
-    requiredValue(environment, "STORAGE_ENDPOINT"),
-    "STORAGE_ENDPOINT",
-  );
-  const publicEndpoint = normalizeEndpoint(
-    requiredValue(environment, "STORAGE_PUBLIC_ENDPOINT"),
-    "STORAGE_PUBLIC_ENDPOINT",
-  );
-
-  return {
-    provider,
-    region,
-    bucket,
-    endpoint,
-    publicEndpoint,
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: requiredValue(environment, "STORAGE_ACCESS_KEY_ID"),
-      secretAccessKey: requiredValue(environment, "STORAGE_SECRET_ACCESS_KEY"),
-    },
-  };
-}
 
 function clientOptions(config, endpoint) {
   const options = {

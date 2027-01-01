@@ -6,13 +6,10 @@ import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import fs from "fs";
 import { createQueue } from "./createQueue.js";
-import dotenv from "dotenv";
 import { s3Service } from "../services/s3Service.js";
 import { analysisScratchLockFd, createAnalysisWorkspace, requireScratchSpace } from "../utils/analysisScratch.js";
 import { audioService } from "../services/audioService.js";
 import { getUploadConstraints } from "../utils/uploadConstraints.js";
-
-dotenv.config();
 
 const pythonExecutable = process.env.PYTHON_EXECUTABLE || "python3";
 

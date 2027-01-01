@@ -2,6 +2,7 @@ import {
   browserOriginSettingName,
   parseBrowserOriginList,
 } from "./browserOrigins.js";
+import { resolveStorageConfig } from "./storageConfig.js";
 import { resolveCookieNames } from "./cookieNames.js";
 
 const REQUIRED_ENVIRONMENT_VARIABLES = [
@@ -106,8 +107,8 @@ export function validateEnvironment() {
     throw new Error("REQUIRE_MANAGED_SCHEMA must be true or false");
   }
   const apiBasePath = process.env.API_BASE_PATH || "";
-  if (apiBasePath && !/^(?:\/[A-Za-z0-9_-]+)+$/.test(apiBasePath)) {
-    throw new Error("API_BASE_PATH must be an absolute path without a trailing slash");
+  if (apiBasePath && !/^\/[a-z0-9-]+$/.test(apiBasePath)) {
+    throw new Error("API_BASE_PATH must be a single lowercase URL path segment");
   }
   if (process.env.TRUST_LOOPBACK_PROXY && !["true", "false"].includes(process.env.TRUST_LOOPBACK_PROXY)) {
     throw new Error("TRUST_LOOPBACK_PROXY must be true or false");
@@ -121,10 +122,6 @@ export function validateEnvironment() {
     if (!/^\d+$/.test(process.env[name]) || Number(process.env[name]) <= 0) {
       throw new Error(`${name} must be a positive integer`);
     }
-  }
-
-  if (process.env.API_BASE_PATH && !/^\/[a-z0-9-]+$/.test(process.env.API_BASE_PATH)) {
-    throw new Error("API_BASE_PATH must be a single lowercase URL path segment");
   }
 
   const emailTimeout = process.env.EMAIL_DELIVERY_TIMEOUT_MS;
@@ -146,32 +143,7 @@ export function validateEnvironment() {
   const databaseUrl = validateUrl("DATABASE_URL", ["postgres:", "postgresql:"]);
   validateUrl("REDIS_URL", ["redis:", "rediss:"]);
 
-  if (!["aws-s3", "s3-compatible"].includes(process.env.STORAGE_PROVIDER)) {
-    throw new Error("STORAGE_PROVIDER must be aws-s3 or s3-compatible");
-  }
-
-  const storageRegion = process.env.STORAGE_REGION || process.env.AWS_REGION;
-  const storageBucket = process.env.STORAGE_BUCKET || process.env.AWS_S3_BUCKET;
-  if (!storageRegion?.trim() || !storageBucket?.trim()) {
-    throw new Error(
-      "Storage requires STORAGE_REGION and STORAGE_BUCKET (or the AWS_REGION and AWS_S3_BUCKET compatibility names)",
-    );
-  }
-
-  if (process.env.STORAGE_PROVIDER === "s3-compatible") {
-    for (const name of [
-      "STORAGE_ENDPOINT",
-      "STORAGE_PUBLIC_ENDPOINT",
-      "STORAGE_ACCESS_KEY_ID",
-      "STORAGE_SECRET_ACCESS_KEY",
-    ]) {
-      if (!process.env[name]?.trim()) {
-        throw new Error(`${name} is required for s3-compatible storage`);
-      }
-    }
-    validateUrl("STORAGE_ENDPOINT", ["http:", "https:"]);
-    validateUrl("STORAGE_PUBLIC_ENDPOINT", ["http:", "https:"]);
-  }
+  resolveStorageConfig();
 
   for (const name of [
     "ALLOWED_BROWSER_ORIGINS",

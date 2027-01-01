@@ -1,6 +1,5 @@
 // middlewares/authMiddleware.js
 import jwt from 'jsonwebtoken';
-import dotenv from 'dotenv'; dotenv.config();  // Load environment variables from .env file
 import { resolveCookieNames } from "../utils/cookieNames.js";
 import { getUserById } from '../services/userService.js';
 

@@ -3,7 +3,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
+  readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,6 +135,16 @@ test("writes a protected destination atomically and never overwrites it", () => 
     expect(() => writePrivateFileAtomically(destination, "SECOND=value\n"))
       .toThrow("Refusing to overwrite");
     expect(readFileSync(destination, "utf8")).toBe("FIRST=value\n");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("cleans up the temporary file after a failed write", () => {
+  const directory = mkdtempSync(join(tmpdir(), "trackfusionweb-parameters-"));
+  try {
+    expect(() => writePrivateFileAtomically(join(directory, ".env"), null)).toThrow();
+    expect(readdirSync(directory)).toEqual([]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

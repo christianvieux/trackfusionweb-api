@@ -1,6 +1,6 @@
 import Joi from "joi";
 import { TRACK_CATEGORIES, TRACK_GENRES, TRACK_MOODS } from "./trackAttributes.js";
-import { getUploadConstraints } from "./uploadConstraints.js";
+import { getUploadConstraints, MEBIBYTE, TRACK_METADATA_LIMITS } from "./uploadConstraints.js";
 
 export const uploadReferenceSchema = Joi.object({
   key: Joi.string().trim().required(),
@@ -28,42 +28,41 @@ function metadataListSchema(label, allowedValues) {
     });
 }
 
+const { nameMaxLength, descriptionMaxLength, bpmMin, bpmMax } = TRACK_METADATA_LIMITS;
+const trackName = Joi.string().trim().min(1).max(nameMaxLength).required().messages({
+  "string.empty": "Track title is required",
+  "string.max": `Track title cannot exceed ${nameMaxLength} characters`,
+  "any.required": "Track title is required",
+});
+const trackDescription = Joi.string().max(descriptionMaxLength).allow("").messages({
+  "string.max": `Track description cannot exceed ${descriptionMaxLength} characters`,
+  "any.required": "Track description is required",
+});
+const bpmRangeMessage = `BPM must be between ${bpmMin} and ${bpmMax}`;
+
 export const uploadTrackSchema = Joi.object({
   trackUrl: uploadReferenceSchema,
   imageUrl: uploadReferenceSchema.optional(),
-  name: Joi.string().trim().min(1).max(100).required().messages({
-    "string.empty": "Track title is required",
-    "string.max": "Track title cannot exceed 100 characters",
-    "any.required": "Track title is required",
-  }),
+  name: trackName,
   artist: Joi.string().trim().max(255).allow(null, "").optional(),
-  description: Joi.string().max(500).allow("").optional().messages({
-    "string.max": "Track description cannot exceed 500 characters",
-  }),
+  description: trackDescription.optional(),
   is_private: Joi.boolean().default(false),
   category: Joi.string().valid(...TRACK_CATEGORIES).allow(null, "").optional().messages({
     "any.only": "Select a supported track category",
   }),
   genre: metadataListSchema("Genre", TRACK_GENRES),
   mood: metadataListSchema("Mood", TRACK_MOODS),
-  bpm: Joi.number().integer().min(0).max(300).allow(null).optional().messages({
+  bpm: Joi.number().integer().min(bpmMin).max(bpmMax).allow(null).optional().messages({
     "number.base": "BPM must be a whole number",
     "number.integer": "BPM must be a whole number",
-    "number.min": "BPM must be between 0 and 300",
-    "number.max": "BPM must be between 0 and 300",
+    "number.min": bpmRangeMessage,
+    "number.max": bpmRangeMessage,
   }),
 });
 
 export const updateTrackSchema = Joi.object({
-  name: Joi.string().trim().min(1).max(100).required().messages({
-    "string.empty": "Track title is required",
-    "string.max": "Track title cannot exceed 100 characters",
-    "any.required": "Track title is required",
-  }),
-  description: Joi.string().max(500).allow("").required().messages({
-    "string.max": "Track description cannot exceed 500 characters",
-    "any.required": "Track description is required",
-  }),
+  name: trackName,
+  description: trackDescription.required(),
   is_private: Joi.boolean().required().messages({
     "any.required": "Track privacy setting is required",
   }),
@@ -72,8 +71,8 @@ export const updateTrackSchema = Joi.object({
 export function safeUploadFailure(reason) {
   const message = String(reason || "");
   const constraints = getUploadConstraints();
-  const audioLimit = constraints.audio.maxBytes / (1024 * 1024);
-  const imageLimit = constraints.image.maxBytes / (1024 * 1024);
+  const audioLimit = constraints.audio.maxBytes / MEBIBYTE;
+  const imageLimit = constraints.image.maxBytes / MEBIBYTE;
 
   if (/profile picture was replaced|invalid upload key/i.test(message)) {
     return { code: "UPLOAD_EXPIRED", error: "This upload is no longer available.", permanent: true };

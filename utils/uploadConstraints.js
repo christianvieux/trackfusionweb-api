@@ -26,6 +26,13 @@ export const ARTWORK_MIN_DIMENSION = 64;
 export const IMAGE_MAX_DIMENSION = 12_000;
 export const IMAGE_MAX_PIXELS = 40_000_000;
 
+export const TRACK_METADATA_LIMITS = Object.freeze({
+  nameMaxLength: 100,
+  descriptionMaxLength: 500,
+  bpmMin: 0,
+  bpmMax: 300,
+});
+
 function parseTypes(value, defaults) {
   const types = String(value || "")
     .split(",")
@@ -55,13 +62,7 @@ export function getUploadConstraints(environment = process.env) {
       maxPixels: IMAGE_MAX_PIXELS,
       optional: true,
     },
-    metadata: {
-      nameMaxLength: 100,
-      descriptionMaxLength: 500,
-      bpmMin: 0,
-      bpmMax: 300,
-      required: [],
-    },
+    metadata: { ...TRACK_METADATA_LIMITS, required: [] },
   };
 }
 

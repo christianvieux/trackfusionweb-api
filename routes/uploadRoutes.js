@@ -10,20 +10,15 @@ import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { belongsToUserUpload, s3Service } from "../services/s3Service.js";
 import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
 import { getOwnedJobStatus } from "../queue/jobStatus.js";
-import { getUploadConstraints } from "../utils/uploadConstraints.js";
+import { getUploadConstraints, MEBIBYTE } from "../utils/uploadConstraints.js";
 import {
   publicUploadFailure,
+  uploadReferenceSchema,
   uploadTrackSchema,
 } from "../utils/trackUploadRequest.js";
 import { logDiagnostic, sendSafeError } from "../utils/apiErrors.js";
 
 const router = express.Router();
-
-const uploadProfilePictureSchema = uploadTrackSchema.extract("imageUrl").required();
-
-function validationField(error) {
-  return error?.details?.[0]?.path?.[0] || undefined;
-}
 
 async function validateStoredObject(reference, rules, label, signal) {
   const metadata = await s3Service.getMetadata(reference.key, signal);
@@ -36,7 +31,7 @@ async function validateStoredObject(reference, rules, label, signal) {
   if (metadata.contentLength > rules.maxBytes) {
     return {
       code: label === "audio" ? "AUDIO_TOO_LARGE" : "IMAGE_TOO_LARGE",
-      message: `Your ${label} file exceeds the ${rules.maxBytes / (1024 * 1024)} MiB limit. Choose a smaller file.`,
+      message: `Your ${label} file exceeds the ${rules.maxBytes / MEBIBYTE} MiB limit. Choose a smaller file.`,
     };
   }
   return null;
@@ -55,23 +50,12 @@ router.post("/track", authenticateToken, async (req, res) => {
       return sendSafeError(req, res, 400, {
         code: "UPLOAD_VALIDATION_FAILED",
         message: error.details[0].message,
-        field: validationField(error),
+        field: error.details[0].path[0],
       });
     }
 
     const userId = req.user.id;
-    const {
-      trackUrl,
-      imageUrl,
-      name,
-      artist,
-      description,
-      is_private,
-      category,
-      genre,
-      mood,
-      bpm,
-    } = value;
+    const { trackUrl, imageUrl } = value;
 
     if (
       !belongsToUserUpload(trackUrl.key, userId) ||
@@ -100,17 +84,8 @@ router.post("/track", authenticateToken, async (req, res) => {
 
     const jobId = (
       await addMediaJob(trackUploadQueue, userId, "track", {
+        ...value,
         userId,
-        trackUrl,
-        imageUrl,
-        name,
-        artist,
-        description,
-        is_private,
-        category,
-        genre,
-        mood,
-        bpm,
         referenceId: req.referenceId,
       }, options)
     ).id;
@@ -163,7 +138,7 @@ router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
 router.post("/profile-picture", authenticateToken, async (req, res) => {
   try {
     // Validate with profile picture schema
-    const { error, value } = uploadProfilePictureSchema.validate(req.body.imageUrl);
+    const { error, value } = uploadReferenceSchema.validate(req.body.imageUrl);
     if (error) {
       return res.status(400).json({ error: error.details[0].message });
     }

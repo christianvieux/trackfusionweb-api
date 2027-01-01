@@ -40,15 +40,6 @@ test("accepts main-only environments with solo-maintainer infrastructure approva
   expect(verifyProductionEnvironments(validConfiguration())).toBe(true);
 });
 
-test("requires a separate reviewer gate for legacy retirement", () => {
-  const configuration = validConfiguration();
-  expect(() => verifyProductionEnvironments(configuration, true)).toThrow("production-legacy-retirement");
-  configuration["production-legacy-retirement"] = structuredClone(configuration["production-infrastructure"]);
-  expect(verifyProductionEnvironments(configuration, true)).toBe(true);
-  configuration["production-legacy-retirement"].environment.can_admins_bypass = true;
-  expect(() => verifyProductionEnvironments(configuration, true)).toThrow("disallow administrator bypass");
-});
-
 test.each(["production-plan", "production-infrastructure", "production"])(
   "fails closed when the %s environment is missing",
   (name) => {

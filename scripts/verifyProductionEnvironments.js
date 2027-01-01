@@ -1,16 +1,10 @@
 import { readFileSync } from "node:fs";
-import { LEGACY_RETIREMENT } from "./retireLegacyEc2.js";
 
 const REQUIRED_ENVIRONMENTS = [
   "production-plan",
   "production-infrastructure",
   "production",
 ];
-const RETIREMENT_ENVIRONMENT = "production-legacy-retirement";
-
-function environmentNames(retirement) {
-  return retirement ? [...REQUIRED_ENVIRONMENTS, RETIREMENT_ENVIRONMENT] : REQUIRED_ENVIRONMENTS;
-}
 
 function verifyMainOnlyBranchPolicy(name, environment, branchPolicies) {
   if (
@@ -30,8 +24,8 @@ function verifyMainOnlyBranchPolicy(name, environment, branchPolicies) {
   }
 }
 
-export function verifyProductionEnvironments(configuration, retirement = false) {
-  for (const name of environmentNames(retirement)) {
+export function verifyProductionEnvironments(configuration) {
+  for (const name of REQUIRED_ENVIRONMENTS) {
     const entry = configuration[name];
     if (!entry?.environment || !entry?.branchPolicies) {
       throw new Error(`GitHub environment is missing or unreadable: ${name}`);
@@ -39,30 +33,26 @@ export function verifyProductionEnvironments(configuration, retirement = false) 
     verifyMainOnlyBranchPolicy(name, entry.environment, entry.branchPolicies);
   }
 
-  verifyReviewProtection("production-infrastructure", configuration);
-  if (retirement) verifyReviewProtection(RETIREMENT_ENVIRONMENT, configuration);
-  return true;
-}
-
-function verifyReviewProtection(name, configuration) {
-  const environment = configuration[name].environment;
-  if (environment.can_admins_bypass !== false) {
-    throw new Error(`${name} must disallow administrator bypass`);
+  const infrastructure = configuration["production-infrastructure"].environment;
+  if (infrastructure.can_admins_bypass !== false) {
+    throw new Error("production-infrastructure must disallow administrator bypass");
   }
-  const reviewerRule = environment.protection_rules?.find(
+  const reviewerRule = infrastructure.protection_rules?.find(
     ({ type }) => type === "required_reviewers",
   );
   if (!reviewerRule) {
-    throw new Error(`${name} must require reviewers`);
+    throw new Error("production-infrastructure must require reviewers");
   }
   if (!Array.isArray(reviewerRule.reviewers) || reviewerRule.reviewers.length < 1) {
-    throw new Error(`${name} must have at least one eligible reviewer`);
+    throw new Error("production-infrastructure must have at least one eligible reviewer");
   }
   if (reviewerRule.prevent_self_review !== false) {
     throw new Error(
-      `${name} must permit reviewer self-approval for the solo-maintainer model`,
+      "production-infrastructure must permit reviewer self-approval for the solo-maintainer model",
     );
   }
+
+  return true;
 }
 
 async function fetchJson(url) {
@@ -77,13 +67,13 @@ async function fetchJson(url) {
   return response.json();
 }
 
-export async function fetchEnvironmentConfiguration(repository, apiBaseUrl, retirement = false) {
+export async function fetchEnvironmentConfiguration(repository, apiBaseUrl) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
     throw new Error("GITHUB_REPOSITORY is invalid");
   }
   const base = `${apiBaseUrl.replace(/\/$/, "")}/repos/${repository}/environments`;
   const configuration = {};
-  for (const name of environmentNames(retirement)) {
+  for (const name of REQUIRED_ENVIRONMENTS) {
     const encodedName = encodeURIComponent(name);
     const [environment, branchPolicies] = await Promise.all([
       fetchJson(`${base}/${encodedName}`),
@@ -95,7 +85,6 @@ export async function fetchEnvironmentConfiguration(repository, apiBaseUrl, reti
 }
 
 export async function runCli(argv = process.argv.slice(2), environment = process.env) {
-  const retirement = environment.TERRAFORM_OPERATION === LEGACY_RETIREMENT;
   let configuration;
   if (argv[0] === "--fixture" && argv[1] && argv.length === 2) {
     configuration = JSON.parse(readFileSync(argv[1], "utf8"));
@@ -103,12 +92,11 @@ export async function runCli(argv = process.argv.slice(2), environment = process
     configuration = await fetchEnvironmentConfiguration(
       environment.GITHUB_REPOSITORY || "",
       environment.GITHUB_API_URL || "https://api.github.com",
-      retirement,
     );
   } else {
     throw new Error("Usage: verifyProductionEnvironments.js [--fixture file.json]");
   }
-  verifyProductionEnvironments(configuration, retirement);
+  verifyProductionEnvironments(configuration);
   console.log("GitHub production environment protections verified");
 }
 

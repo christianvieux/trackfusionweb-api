@@ -397,19 +397,23 @@ data "aws_iam_policy_document" "terraform_apply" {
     resources = ["arn:aws:s3:::${var.audio_bucket_name}"]
   }
 
-  statement {
-    sid    = "UpdateApiInstance"
-    effect = "Allow"
-    actions = [
-      "ec2:CreateTags",
-      "ec2:DeleteTags",
-      "ec2:ModifyInstanceAttribute",
-      "ec2:ModifyInstanceCreditSpecification",
-      "ec2:ModifyInstanceMetadataOptions",
-      "ec2:StartInstances",
-      "ec2:StopInstances",
-    ]
-    resources = ["arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${local.retained_api_instance_id}"]
+  dynamic "statement" {
+    for_each = aws_instance.standalone
+
+    content {
+      sid    = "UpdateApiInstance"
+      effect = "Allow"
+      actions = [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceCreditSpecification",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+      ]
+      resources = [statement.value.arn]
+    }
   }
 
   statement {
@@ -439,51 +443,67 @@ data "aws_iam_policy_document" "terraform_apply" {
     resources = [aws_ssm_document.deploy.arn]
   }
 
-  statement {
-    sid       = "UpdateMonitoringAlarms"
-    effect    = "Allow"
-    actions   = ["cloudwatch:PutMetricAlarm"]
-    resources = local.monitoring_alarm_arns
+  dynamic "statement" {
+    for_each = var.enable_standalone_ec2 ? [1] : []
 
-    condition {
-      test     = "ForAllValues:StringEquals"
-      variable = "cloudwatch:AlarmActions"
-      values   = [local.monitoring_alert_topic_arn]
+    content {
+      sid       = "UpdateMonitoringAlarms"
+      effect    = "Allow"
+      actions   = ["cloudwatch:PutMetricAlarm"]
+      resources = local.monitoring_alarm_arns
+
+      condition {
+        test     = "ForAllValues:StringEquals"
+        variable = "cloudwatch:AlarmActions"
+        values   = [local.monitoring_alert_topic_arn]
+      }
     }
   }
 
-  statement {
-    sid    = "TagMonitoringAlarms"
-    effect = "Allow"
-    actions = [
-      "cloudwatch:TagResource",
-      "cloudwatch:UntagResource",
-    ]
-    resources = local.monitoring_alarm_arns
+  dynamic "statement" {
+    for_each = var.enable_standalone_ec2 ? [1] : []
+
+    content {
+      sid    = "TagMonitoringAlarms"
+      effect = "Allow"
+      actions = [
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+      ]
+      resources = local.monitoring_alarm_arns
+    }
   }
 
-  statement {
-    sid    = "UpdateMonitoringAlertTopic"
-    effect = "Allow"
-    actions = [
-      "sns:CreateTopic",
-      "sns:SetTopicAttributes",
-      "sns:TagResource",
-      "sns:UntagResource",
-    ]
-    resources = [local.monitoring_alert_topic_arn]
+  dynamic "statement" {
+    for_each = local.monitoring_alert_email_enabled ? [1] : []
+
+    content {
+      sid    = "UpdateMonitoringAlertTopic"
+      effect = "Allow"
+      actions = [
+        "sns:CreateTopic",
+        "sns:SetTopicAttributes",
+        "sns:TagResource",
+        "sns:UntagResource",
+      ]
+      resources = [local.monitoring_alert_topic_arn]
+    }
   }
 
-  statement {
-    sid       = "SubscribeMonitoringAlertEmail"
-    effect    = "Allow"
-    actions   = ["sns:Subscribe"]
-    resources = [local.monitoring_alert_topic_arn]
+  dynamic "statement" {
+    for_each = local.monitoring_alert_email_enabled ? [1] : []
 
-    condition {
-      test     = "StringEquals"
-      variable = "sns:Protocol"
-      values   = ["email"]
+    content {
+      sid       = "SubscribeMonitoringAlertEmail"
+      effect    = "Allow"
+      actions   = ["sns:Subscribe"]
+      resources = [local.monitoring_alert_topic_arn]
+
+      condition {
+        test     = "StringEquals"
+        variable = "sns:Protocol"
+        values   = ["email"]
+      }
     }
   }
 }

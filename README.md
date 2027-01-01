@@ -402,7 +402,9 @@ The API runs with PostgreSQL, Redis, and private media storage. To host it
 independently on AWS, use the standalone Nginx and EC2 configuration in this
 repository. Terraform leaves standalone compute and its Elastic IP disabled by
 default. Set `enable_standalone_ec2 = true` only for an approved provisioning
-plan and supply the AMI, subnet, and SSH settings for that environment.
+plan and supply the AMI, subnet, and SSH settings for that environment. The
+standalone instance also enables its CloudWatch alarms and optional email
+notifications.
 
 - Infrastructure definitions: [`infrastructure/terraform/`](infrastructure/terraform/)
 - Server and Nginx configuration: [`deploy/`](deploy/)
@@ -429,11 +431,6 @@ changes must pass the workflow plan gate before an authorized apply. Non-secret
 production settings belong in `deploy/ec2/production-managed.env`; secret
 values belong only in the approved encrypted parameter store. Never put a
 secret in a command argument, terminal transcript, log, ticket, or document.
-
-The `retire-legacy-ec2` operation is reserved for the original TrackFusionWeb
-host. It requires a dedicated protected environment and verifies the fixed
-resource identities before applying the reviewed plan. The normal standalone
-deployment uses its existing safety gate.
 
 Secret creation and rotation must use the protected operator procedure and
 metadata-only verification. A `DATABASE_URL` rotation also requires a

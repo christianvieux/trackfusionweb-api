@@ -17,6 +17,9 @@ test("validates startup configuration before initializing services", () => {
 
   expect(validation).toBeGreaterThan(-1);
   expect(serviceInitialization).toBeGreaterThan(validation);
+  const loadRoutes = server.indexOf('await import("./app.js")');
+  expect(loadRoutes).toBeGreaterThan(server.indexOf("await redisClient.ping()"));
+  expect(loadRoutes).toBeGreaterThan(validation);
   expect(server).not.toContain("initializeEnvironment");
 });
 

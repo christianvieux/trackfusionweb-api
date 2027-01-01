@@ -22,3 +22,19 @@ test("delegates errors after a response has started", () => {
   errorHandler(error, {}, { headersSent: true }, next);
   expect(next).toHaveBeenCalledWith(error);
 });
+
+test.each([
+  [403, "CORS_ORIGIN_DENIED", "CORS_ORIGIN_DENIED", "Origin not allowed by CORS"],
+  [413, undefined, "REQUEST_FAILED", "Request body is too large."],
+  [500, "CORS_ORIGIN_DENIED", "INTERNAL_ERROR", "Something went wrong. Please try again."],
+])("keeps the public error code and message together for HTTP %i", (status, code, publicCode, message) => {
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  errorHandler({ status, code }, { referenceId: "req_1" }, res);
+
+  expect(res.status).toHaveBeenCalledWith(status);
+  expect(res.json).toHaveBeenCalledWith({
+    referenceId: "req_1",
+    error: { code: publicCode, message, referenceId: "req_1" },
+  });
+});

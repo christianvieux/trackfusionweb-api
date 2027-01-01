@@ -48,10 +48,9 @@ router.param("id", (req, res, next, id) => {
 
 router.get("/:id/authorized-url", async (req, res) => {
   try {
-    const track = await getTrack(req.params.id, req.session.user?.id);
-    if (!track) return res.status(403).json({ error: "Track does not exist or Unauthorized" });
+    const url = await authorizeTrackUrl(req.params.id, req.session.user?.id);
+    if (!url) return res.status(403).json({ error: "Track does not exist or Unauthorized" });
 
-    const url = await authorizeTrackUrl(track.url);
     res.json({ url, randomId: Math.random().toString(36).substring(7) });
   } catch (error) {
     console.error("Failed to authorize playback", { code: error.code });

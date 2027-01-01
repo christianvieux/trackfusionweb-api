@@ -343,11 +343,6 @@ export class S3Service {
     const command = new GetObjectCommand({ Bucket: this.bucket, Key: key });
     return getSignedUrl(this.signingClient, command, { expiresIn });
   }
-
-  getTrackPlaybackUrl(trackReference, expiresIn = 3600) {
-    if (!trackReference) throw new Error("Track reference is required");
-    return this.generateSecureUrl(trackReference, expiresIn);
-  }
 }
 
 export function belongsToUserUpload(key, userId) {

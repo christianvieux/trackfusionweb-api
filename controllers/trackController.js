@@ -1,11 +1,9 @@
 import { queryToDatabase, withTransaction } from '../services/dbService.js';
-import NodeCache from 'node-cache';
-import { s3Service } from '../services/s3Service.js';
+import { authorizeMediaReference } from "../services/mediaUrlService.js";
 import { deleteDetachedMedia, lockMediaOwner } from "../services/mediaCleanup.js";
 import { validateTrackPagination } from "../utils/trackPagination.js";
 import { databaseId } from "../utils/validationsUtils.js";
 import { getTrackCollection, getTrackCollectionPage } from '../services/trackCollectionService.js';
-const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
 
 export function listTracks(scope) {
   return async (req, res) => {
@@ -30,41 +28,27 @@ export function listTracks(scope) {
   };
 }
 
+const visibleTrack = "WHERE id = $1 AND (NOT is_private OR creator_id = $2)";
+
 export async function getTrack(trackId, userId) {
   const { rows } = await queryToDatabase(
     `SELECT tracks.*,
             (SELECT COUNT(*) FROM track_interactions
               WHERE track_id = tracks.id AND interaction_type = 'like') AS favorites_count
        FROM tracks
-      WHERE id = $1 AND (NOT is_private OR creator_id = $2)`,
+      ${visibleTrack}`,
     [trackId, userId],
   );
   return rows[0];
 }
 
-// authorize the track for playback
-export async function authorizeTrackUrl(trackUrl) {
-  try {
-    const cacheKey = `track-${trackUrl}`;
-    let authorizedUrl = tokenCache.get(cacheKey);
-
-    if (!authorizedUrl) {
-      // Extract the key from the S3 URL
-      // Example URL format: https://bucket-name.s3.amazonaws.com/tracks/user-id/filename
-      const key = s3Service.getKeyFromPublicUrl(trackUrl);
-      
-      // Generate a signed URL using the S3 service
-      authorizedUrl = await s3Service.getTrackPlaybackUrl(key, 3600); // 1 hour expiration
-      
-      // Cache the authorized URL
-      tokenCache.set(cacheKey, authorizedUrl, 3300); // Cache for 55 minutes
-    }
-
-    return authorizedUrl;
-  } catch (error) {
-    console.error('Error authorizing track URL:', error);
-    throw new Error(`Failed to authorize track URL: ${error.message}`);
-  }
+export async function authorizeTrackUrl(trackId, userId) {
+  const { rows: [track] } = await queryToDatabase(
+    `SELECT url FROM tracks ${visibleTrack}`,
+    [trackId, userId],
+  );
+  // Temporary signing credentials can expire before the URL's requested TTL.
+  return authorizeMediaReference(track?.url);
 }
 
 export async function updateTrack(trackId, userId, { name, description, is_private }) {

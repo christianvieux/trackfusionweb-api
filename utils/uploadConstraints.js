@@ -22,8 +22,6 @@ const DEFAULT_IMAGE_TYPES = [
 ];
 
 export const MEBIBYTE = 1024 * 1024;
-export const DEFAULT_AUDIO_MAX_BYTES = 100 * MEBIBYTE;
-export const DEFAULT_IMAGE_MAX_BYTES = 8 * MEBIBYTE;
 export const ARTWORK_MIN_DIMENSION = 64;
 export const IMAGE_MAX_DIMENSION = 12_000;
 export const IMAGE_MAX_PIXELS = 40_000_000;

@@ -1,4 +1,3 @@
-// utils/imageService.js
 import sharp from 'sharp';
 import fs from 'fs/promises';
 import { getUploadConstraints } from '../utils/uploadConstraints.js';
@@ -48,7 +47,7 @@ export class ImageService {
         size: stats.size
       };
     } catch (error) {
-      console.error('Error analyzing image file:', error);
+      if (error.syscall) throw error;
       throw new Error(`Failed to analyze image file: ${error.message}`);
     }
   }
@@ -104,76 +103,11 @@ export class ImageService {
         fileType
       };
     } catch (error) {
+      if (error.syscall) throw error;
       return {
         isValid: false,
         error: error.message
       };
-    }
-  }
-
-  async normalizeImage(filePath, options = {}) {
-    const {
-      targetWidth = 800,
-      targetHeight = 800,
-      quality = 80,
-      format = 'jpeg'
-    } = options;
-
-    try {
-      let image = sharp(filePath, {
-        limitInputPixels: getUploadConstraints().image.maxPixels,
-      });
-      const metadata = await image.metadata();
-
-      // Resize image while maintaining aspect ratio
-      image = image.resize(targetWidth, targetHeight, {
-        fit: 'inside',
-        withoutEnlargement: true
-      });
-
-      // Convert format if necessary
-      if (format) {
-        image = image[format]({
-          quality,
-          chromaSubsampling: '4:4:4'
-        });
-      }
-
-      return {
-        processor: image,
-        metadata: {
-          originalFormat: metadata.format,
-          originalWidth: metadata.width,
-          originalHeight: metadata.height,
-          targetFormat: format,
-          targetWidth,
-          targetHeight
-        }
-      };
-    } catch (error) {
-      console.error('Error normalizing image:', error);
-      throw new Error(`Failed to normalize image: ${error.message}`);
-    }
-  }
-
-  async processForProfile(filePath, outputPath) {
-    try {
-      const { processor } = await this.normalizeImage(filePath, {
-        targetWidth: 400,
-        targetHeight: 400,
-        quality: 85,
-        format: 'jpeg'
-      });
-
-      await processor.toFile(outputPath);
-
-      return {
-        success: true,
-        path: outputPath
-      };
-    } catch (error) {
-      console.error('Error processing profile image:', error);
-      throw new Error(`Failed to process profile image: ${error.message}`);
     }
   }
 
@@ -199,7 +133,7 @@ export class ImageService {
         format: output.format,
       };
     } catch (error) {
-      console.error("Error processing track artwork:", error);
+      if (error.syscall) throw error;
       throw new Error(`Failed to process track artwork: ${error.message}`);
     }
   }

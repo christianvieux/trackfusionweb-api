@@ -40,9 +40,9 @@ async function startServer() {
   const helmet = (await import("helmet")).default;
   const { createClient } = await import("redis");
   const { RedisStore } = await import("connect-redis");
-  const { default: databasePool, verifyDatabaseConnection } = await import("./services/dbService.js");
+  const { default: databasePool } = await import("./services/dbService.js");
 
-  await verifyDatabaseConnection();
+  await databasePool.query("SELECT 1");
   if (process.env.REQUIRE_MANAGED_SCHEMA === "true") await verifyManagedSchema(databasePool);
   console.log("PostgreSQL connection verified");
 

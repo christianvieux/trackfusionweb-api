@@ -1,9 +1,8 @@
 // controllers/userController.js
 import { queryToDatabase } from '../services/dbService.js';
 import { normalizeEmail } from '../utils/emailUtils.js';
-import { authorizeMediaReference, authorizeTrackArtworkList } from '../services/mediaUrlService.js';
+import { authorizeMediaReference } from '../services/mediaUrlService.js';
 import { saveAvatarForUser, validateAvatarConfig } from '../services/avatarService.js';
-import { getTrackCollectionPage } from '../services/trackCollectionService.js';
 
 export async function updateUserOnDatabase(userId, properties) {
   const query = `UPDATE users SET ${Object.keys(properties).map((key, index) => `${key} = $${index + 2}`).join(', ')} WHERE id = $1 RETURNING *`;
@@ -95,57 +94,4 @@ export async function updateCurrentUserAvatar(req, res) {
     console.error("Error saving avatar:", error);
     return res.status(500).json({ error: "Unable to save avatar" });
   }
-}
-
-export async function getUserPublicFavoriteTracks(userId) {
-  const query = `
-    SELECT tracks.*, 
-           COUNT(track_interactions.track_id) AS favorites_count
-    FROM tracks
-    JOIN track_interactions 
-      ON tracks.id = track_interactions.track_id 
-      AND track_interactions.interaction_type = 'like'
-    WHERE track_interactions.user_id = $1
-      AND tracks.is_private = false
-    GROUP BY tracks.id
-  `;
-  const values = [userId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return authorizeTrackArtworkList(result.rows);
-  } catch (error) {
-    throw error;
-  }
-}
-
-export function getUserPublicFavoriteTracksPage(userId, options) {
-  return getTrackCollectionPage({
-    scope: "public-favorites",
-    userId,
-    ...options,
-  });
-}
-
-export async function getUserPublicTracks(userId) {
-  const query = `
-    SELECT tracks.*, 
-           (SELECT COUNT(*) 
-            FROM track_interactions 
-            WHERE track_interactions.track_id = tracks.id 
-              AND track_interactions.interaction_type = 'like') AS favorites_count
-    FROM tracks 
-    WHERE creator_id = $1
-      AND tracks.is_private = false
-  `;
-  const values = [userId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return authorizeTrackArtworkList(result.rows);
-  } catch (error) {
-    throw error;
-  }
-}
-
-export function getUserPublicTracksPage(userId, options) {
-  return getTrackCollectionPage({ scope: "public-owned", userId, ...options });
 }

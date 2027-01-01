@@ -454,10 +454,13 @@ if (!ownedTracks.payload.tracks.some((ownedTrack) => ownedTrack.id === track.id)
   throw new Error("Completed upload did not appear in the owner's track list");
 }
 
-await apiRequest("/tracks/favorites", {
+const likes = await Promise.all([1, 2].map(() => apiRequest("/tracks/favorites", {
   method: "POST",
   body: { trackId: track.id },
-});
+})));
+if (!likes[0].payload.id || likes[0].payload.id !== likes[1].payload.id) {
+  throw new Error("Concurrent favorites did not return the same interaction");
+}
 const favorites = await apiRequest("/tracks/favorites");
 if (!favorites.payload.some((favorite) => favorite.id === track.id)) {
   throw new Error("Favorited track did not appear in the user's favorites");
@@ -640,6 +643,24 @@ const retryAfterConflict = await rawApiRequest("/users/register", {
 });
 if (retryAfterConflict.response.status !== 201) {
   throw new Error("Failed registration consumed its registration grant");
+}
+
+// A later privacy change must also hide the track from previous listeners.
+await apiRequest("/auth/login", { method: "POST", body: { email: concurrentEmail, password: initialPassword } });
+await apiRequest("/tracks/favorites", { method: "POST", body: { trackId: track.id } });
+await apiRequest("/auth/login", { method: "POST", body: { email, password: resetPassword } });
+await apiRequest(`/tracks/${track.id}`, {
+  method: "PUT",
+  body: { name: "Private verification track", description: "", is_private: true },
+});
+await apiRequest("/auth/login", { method: "POST", body: { email: concurrentEmail, password: initialPassword } });
+const privateLike = await rawApiRequest("/tracks/favorites", { method: "POST", body: { trackId: track.id } });
+const privatePlayback = await rawApiRequest(`/tracks/${track.id}/authorized-url`);
+const visibleFavorites = await apiRequest("/tracks/favorites");
+const favoritePage = await apiRequest("/tracks/favorites?paginated=true&page=1");
+if (privateLike.response.status !== 404 || privatePlayback.response.status !== 403 ||
+    visibleFavorites.payload.length || favoritePage.payload.pageInfo.totalCount !== 0) {
+  throw new Error("A listener retained access to another user's private track");
 }
 
 const attemptEmail = `attempts-${uniqueSuffix}@example.com`;

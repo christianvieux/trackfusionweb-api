@@ -1,8 +1,12 @@
+import Joi from "joi";
+
+export const databaseId = Joi.number().integer().positive().max(2147483647).required();
+
 export const formatValidationError = (error) => {
-    const { type, path } = error.details[0];
+    const { path } = error.details[0];
     
     // Username-specific error mapping
-    if (path[0] === 'username') {
+    if (path[0] === 'username' && typeof error.details[0].context.value === 'string') {
       const value = error.details[0].context.value;
       
       if (value.includes('@') || value.includes('!') || value.includes('#')) {

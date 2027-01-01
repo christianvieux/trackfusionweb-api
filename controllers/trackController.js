@@ -2,8 +2,9 @@ import { queryToDatabase, withTransaction } from '../services/dbService.js';
 import NodeCache from 'node-cache';
 import { s3Service } from '../services/s3Service.js';
 import { deleteDetachedMedia, lockMediaOwner } from "../services/mediaCleanup.js";
-import { authorizeTrackArtworkList } from '../services/mediaUrlService.js';
-import { getTrackCollectionPage } from '../services/trackCollectionService.js';
+import { validateTrackPagination } from "../utils/trackPagination.js";
+import { databaseId } from "../utils/validationsUtils.js";
+import { getTrackCollection, getTrackCollectionPage } from '../services/trackCollectionService.js';
 const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
 
 function toMetadataArray(value) {
@@ -41,25 +42,39 @@ export async function uploadTrackToDatabase(trackData, query = queryToDatabase) 
   return result.rows[0];
 }
 
-// Get a track by ID
-export async function getTrack(trackId) {
-  const query = `
-    SELECT tracks.*, 
-           COUNT(track_interactions.track_id) AS favorites_count
-    FROM tracks
-    LEFT JOIN track_interactions 
-           ON tracks.id = track_interactions.track_id 
-           AND track_interactions.interaction_type = 'like'
-    WHERE tracks.id = $1
-    GROUP BY tracks.id
-  `;
-  const values = [trackId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
+export function listTracks(scope) {
+  return async (req, res) => {
+    let userId = req.user?.id;
+    if (req.params.userId !== undefined) {
+      const { value, error } = databaseId.validate(req.params.userId);
+      if (error) return res.status(400).json({ error: "Invalid user ID" });
+      userId = value;
+    }
+
+    try {
+      if (req.query.paginated !== "true") {
+        return res.json(await getTrackCollection(scope, userId));
+      }
+      const { value, error } = validateTrackPagination(req.query);
+      if (error) return res.status(400).json({ error: error.details[0].message });
+      return res.json(await getTrackCollectionPage({ scope, userId, ...value }));
+    } catch (error) {
+      console.error("Failed to list tracks", { scope, code: error.code });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  };
+}
+
+export async function getTrack(trackId, userId) {
+  const { rows } = await queryToDatabase(
+    `SELECT tracks.*,
+            (SELECT COUNT(*) FROM track_interactions
+              WHERE track_id = tracks.id AND interaction_type = 'like') AS favorites_count
+       FROM tracks
+      WHERE id = $1 AND (NOT is_private OR creator_id = $2)`,
+    [trackId, userId],
+  );
+  return rows[0];
 }
 
 // authorize the track for playback
@@ -87,23 +102,15 @@ export async function authorizeTrackUrl(trackUrl) {
   }
 }
 
-// Update a track by ID
-export async function updateTrack(trackId, properties) {
-  // Construct the SET clause of the SQL query based on the properties of the object
-  const setClause = Object.keys(properties)
-    .map((key, index) => `${key} = $${index + 1}`)
-    .join(', ');
-    // Create the values array for the query
-  const values = [...Object.values(properties), trackId];
-  // Construct the SQL query with dynamic SET clause
-  const query = `UPDATE tracks SET ${setClause}, updated_at = CURRENT_TIMESTAMP WHERE id = $${values.length} RETURNING *`;
-
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
+export async function updateTrack(trackId, userId, { name, description, is_private }) {
+  const { rows } = await queryToDatabase(
+    `UPDATE tracks
+        SET name = $3, description = $4, is_private = $5, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND creator_id = $2
+      RETURNING *`,
+    [trackId, userId, name, description, is_private],
+  );
+  return rows[0];
 }
 
 export async function deleteTrack(trackId, userId) {
@@ -122,110 +129,24 @@ export async function deleteTrack(trackId, userId) {
   });
 }
 
-// Get public tracks
-export async function getPublicTracks() {
-  const query = `
-    SELECT tracks.*, 
-           COUNT(track_interactions.track_id) AS favorites_count
-    FROM tracks
-    LEFT JOIN track_interactions 
-           ON tracks.id = track_interactions.track_id 
-           AND track_interactions.interaction_type = 'like'
-    WHERE tracks.is_private = false
-    GROUP BY tracks.id
-  `;
-  try {
-    const result = await queryToDatabase(query);
-
-    return authorizeTrackArtworkList(result.rows);
-  } catch (error) {
-    throw error;
-  }
-}
-
-export function getPublicTracksPage(options) {
-  return getTrackCollectionPage({ scope: "public", ...options });
-}
-
-// Get a user's favorite tracks
-export async function getUserFavoriteTracks(userId) {
-  const query = `
-    SELECT tracks.*, 
-           COUNT(track_interactions.track_id) AS favorites_count
-    FROM tracks
-    JOIN track_interactions 
-      ON tracks.id = track_interactions.track_id 
-      AND track_interactions.interaction_type = 'like'
-    WHERE track_interactions.user_id = $1
-    GROUP BY tracks.id
-  `;
-  const values = [userId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return authorizeTrackArtworkList(result.rows);
-  } catch (error) {
-    throw error;
-  }
-}
-
-export function getUserFavoriteTracksPage(userId, options) {
-  return getTrackCollectionPage({ scope: "favorites", userId, ...options });
-}
-
-// Function to get a user's created tracks
-export async function getUserTracks(userId) {
-  const query = `
-    SELECT tracks.*, 
-           (SELECT COUNT(*) 
-            FROM track_interactions 
-            WHERE track_interactions.track_id = tracks.id 
-              AND track_interactions.interaction_type = 'like') AS favorites_count
-    FROM tracks 
-    WHERE creator_id = $1
-  `;
-  const values = [userId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return authorizeTrackArtworkList(result.rows);
-  } catch (error) {
-    throw error;
-  }
-}
-
-export function getUserTracksPage(userId, options) {
-  return getTrackCollectionPage({ scope: "owned", userId, ...options });
-}
-
-// Function to add a favorite track
 export async function favoriteTrack(userId, trackId) {
-  const query = `
-    INSERT INTO track_interactions (user_id, track_id, interaction_type) 
-    VALUES ($1, $2, 'like') 
-    RETURNING *
-  `;
-  const values = [userId, trackId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
+  const { rows } = await queryToDatabase(
+    `INSERT INTO track_interactions (user_id, track_id, interaction_type)
+     SELECT $1, id, 'like' FROM tracks
+      WHERE id = $2 AND (NOT is_private OR creator_id = $1)
+     ON CONFLICT (track_id, user_id) DO UPDATE SET interaction_type = EXCLUDED.interaction_type
+     RETURNING *`,
+    [userId, trackId],
+  );
+  return rows[0];
 }
 
-// Function to remove a favorite track
 export async function unfavoriteTrack(userId, trackId) {
-  const query = `
-    DELETE FROM track_interactions 
-    WHERE user_id = $1 
-      AND track_id = $2 
-      AND interaction_type = 'like' 
-    RETURNING *
-  `;
-  const values = [userId, trackId];
-  try {
-    const result = await queryToDatabase(query, values);
-    return result.rows[0];
-  } catch (error) {
-    throw error;
-  }
+  const { rows } = await queryToDatabase(
+    `DELETE FROM track_interactions
+      WHERE user_id = $1 AND track_id = $2 AND interaction_type = 'like'
+      RETURNING *`,
+    [userId, trackId],
+  );
+  return rows[0];
 }

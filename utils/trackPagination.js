@@ -1,10 +1,10 @@
 import Joi from "joi";
 
-import { decodeTrackCursor } from "../services/trackCollectionService.js";
+import { decodeTrackCursor, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from "../services/trackCollectionService.js";
 
 const trackPaginationSchema = Joi.object({
-  limit: Joi.number().integer().min(1).max(100).default(24),
-  page: Joi.number().integer().min(1).optional(),
+  limit: Joi.number().integer().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
+  page: Joi.number().integer().min(1).max(2147483647).optional(),
   cursor: Joi.string()
     .max(512)
     .custom((value, helpers) => {

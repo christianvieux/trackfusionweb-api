@@ -26,6 +26,8 @@ test.each([
   { limit: 0 },
   { limit: 101 },
   { page: 0 },
+  { page: 2 ** 53 - 1 },
+  { cursor: encodeTrackCursor({ id: 2 ** 32, created_at: new Date() }) },
   { cursor: "invalid" },
   {
     page: 2,

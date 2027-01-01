@@ -1,14 +1,15 @@
 import { queryToDatabase } from "./dbService.js";
 import { authorizeTrackArtworkList } from "./mediaUrlService.js";
 
-const DEFAULT_PAGE_SIZE = 24;
-const MAX_PAGE_SIZE = 100;
+export const DEFAULT_PAGE_SIZE = 24;
+export const MAX_PAGE_SIZE = 100;
 
 export function encodeTrackCursor(track) {
   if (!track?.created_at || !track?.id) return null;
 
+  const createdAt = track.cursor_timestamp ?? new Date(track.created_at).toISOString();
   return Buffer.from(
-    JSON.stringify({ createdAt: new Date(track.created_at).toISOString(), id: track.id }),
+    JSON.stringify({ createdAt, id: track.id }),
   ).toString("base64url");
 }
 
@@ -17,14 +18,17 @@ export function decodeTrackCursor(cursor) {
 
   try {
     const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    const createdAt = new Date(value.createdAt);
+    const { createdAt } = value;
     const id = Number(value.id);
 
-    if (Number.isNaN(createdAt.getTime()) || !Number.isInteger(id) || id < 1) {
+    if (typeof createdAt !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\d{3})?Z$/.test(createdAt) ||
+        !Number.isFinite(Date.parse(createdAt)) ||
+        !Number.isInteger(id) || id < 1 || id > 2147483647) {
       throw new Error("Invalid cursor");
     }
 
-    return { createdAt: createdAt.toISOString(), id };
+    return { createdAt, id };
   } catch {
     throw new Error("Invalid track cursor");
   }
@@ -42,7 +46,7 @@ function normalizePage(page) {
   if (page == null) return null;
 
   const parsedPage = Number(page);
-  if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+  if (!Number.isInteger(parsedPage) || parsedPage < 1 || parsedPage > 2147483647) {
     throw new Error("Track page must be a positive integer");
   }
   return parsedPage;
@@ -62,17 +66,11 @@ function buildScope(scope, userId, values) {
   if (scope === "public-owned") {
     return `tracks.creator_id = ${userParameter} AND NOT tracks.is_private`;
   }
-  if (scope === "favorites") {
-    return `EXISTS (
-      SELECT 1
-        FROM track_interactions favorite
-       WHERE favorite.track_id = tracks.id
-         AND favorite.user_id = ${userParameter}
-         AND favorite.interaction_type = 'like'
-    )`;
-  }
-  if (scope === "public-favorites") {
-    return `NOT tracks.is_private AND EXISTS (
+  if (scope === "favorites" || scope === "public-favorites") {
+    const visible = scope === "favorites"
+      ? `(NOT tracks.is_private OR tracks.creator_id = ${userParameter})`
+      : "NOT tracks.is_private";
+    return `${visible} AND EXISTS (
       SELECT 1
         FROM track_interactions favorite
        WHERE favorite.track_id = tracks.id
@@ -82,6 +80,21 @@ function buildScope(scope, userId, values) {
   }
 
   throw new Error("Unsupported track collection scope");
+}
+
+// Preserve the original array response for callers that do not request a page.
+export async function getTrackCollection(scope, userId) {
+  const values = [];
+  const condition = buildScope(scope, userId, values);
+  const { rows } = await queryToDatabase(
+    `SELECT tracks.*,
+            (SELECT COUNT(*) FROM track_interactions
+              WHERE track_id = tracks.id AND interaction_type = 'like') AS favorites_count
+       FROM tracks
+      WHERE ${condition}`,
+    values,
+  );
+  return authorizeTrackArtworkList(rows);
 }
 
 export async function getTrackCollectionPage({
@@ -104,13 +117,11 @@ export async function getTrackCollectionPage({
   let totalCount = null;
 
   if (pageNumber) {
-    const countValues = [];
-    const countScope = buildScope(scope, userId, countValues);
     const countResult = await queryToDatabase(
       `SELECT COUNT(*) AS total_count
          FROM tracks
-        WHERE ${countScope}`,
-      countValues,
+        WHERE ${conditions[0]}`,
+      [...values],
     );
     totalCount = Number(countResult.rows[0]?.total_count || 0);
   }
@@ -141,6 +152,7 @@ export async function getTrackCollectionPage({
         ${offsetClause}
      )
      SELECT page.*,
+            to_char(page.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp,
             favorite_counts.favorites_count,
             json_build_object(
               'id', creators.id,
@@ -171,7 +183,11 @@ export async function getTrackCollectionPage({
 
   const hasNextPage = result.rows.length > pageSize;
   const pageRows = result.rows.slice(0, pageSize);
-  const tracks = await authorizeTrackArtworkList(pageRows);
+  // The pg Date parser truncates microseconds. Keep the exact database
+  // boundary in the opaque cursor without adding fields to the response.
+  const tracks = await authorizeTrackArtworkList(
+    pageRows.map(({ cursor_timestamp, ...track }) => track),
+  );
 
   const pageInfo = {
     limit: pageSize,

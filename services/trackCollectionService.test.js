@@ -11,6 +11,7 @@ jest.mock("./mediaUrlService.js", () => ({
 import {
   decodeTrackCursor,
   encodeTrackCursor,
+  getTrackCollection,
   getTrackCollectionPage,
 } from "./trackCollectionService.js";
 
@@ -137,4 +138,26 @@ test.each([
     getTrackCollectionPage({ scope: "public", ...options }),
   ).rejects.toThrow();
   expect(mockQueryToDatabase).not.toHaveBeenCalled();
+});
+
+test("a cursor preserves the database timestamp without exposing an extra track field", async () => {
+  const cursor_timestamp = "2026-01-01T00:00:00.123456Z";
+  const track = { id: 4, created_at: new Date(cursor_timestamp) };
+  mockQueryToDatabase.mockResolvedValue({ rows: [{ ...track, cursor_timestamp }, { id: 3 }] });
+
+  const page = await getTrackCollectionPage({ scope: "public", limit: 1 });
+
+  expect(page.tracks).toEqual([track]);
+  expect(decodeTrackCursor(page.pageInfo.nextCursor)).toEqual({ createdAt: cursor_timestamp, id: 4 });
+});
+
+test.each(["favorites", "public-favorites"])("applies the same visibility to %s lists and pages", async scope => {
+  mockQueryToDatabase.mockResolvedValue({ rows: [] });
+  await getTrackCollection(scope, 42);
+  await getTrackCollectionPage({ scope, userId: 42 });
+  for (const [sql, values] of mockQueryToDatabase.mock.calls) {
+    expect(sql).toContain("NOT tracks.is_private");
+    expect(sql.includes("OR tracks.creator_id = $1")).toBe(scope === "favorites");
+    expect(values[0]).toBe(42);
+  }
 });

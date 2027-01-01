@@ -7,7 +7,7 @@ import {
 } from "../controllers/userController.js";
 import { register } from "../controllers/registrationController.js";
 import { otpLimiter } from "../middlewares/limiterConfig.js";
-import { formatValidationError } from '../utils/validationsUtils.js';
+import { databaseId, formatValidationError } from '../utils/validationsUtils.js';
 import Joi from 'joi';
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 
@@ -63,14 +63,6 @@ const registerSchema = Joi.object({
   registration_grant: Joi.string().min(32).max(256).optional(),
 });
 
-// Define the schema for validation
-const schema = Joi.object({
-  userId: Joi.number().required().messages({
-    'any.required': 'User ID is required',
-    'number.base': 'User ID must be a number'
-  })
-});
-
 const emailSchema = Joi.object({
   email: Joi.string().trim().lowercase().email().required().messages({
     "string.empty": "Email is required",
@@ -118,9 +110,7 @@ router.post("/check-email", async (req, res) => {
 
 // route for getting public user info
 router.get("/info/:userId", async (req, res) => {
-  const { userId } = req.params;
-
-  const { error } = schema.validate({ userId });
+  const { error, value: userId } = databaseId.validate(req.params.userId);
 
   // Check if validation failed
   if (error) {
@@ -137,7 +127,7 @@ router.get("/info/:userId", async (req, res) => {
 
     res.status(200).json(userInfo);
   } catch (error) {
-    res.status(500).json({ error: error.message || "Internal server error" });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 

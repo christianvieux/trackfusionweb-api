@@ -8,9 +8,8 @@ jest.mock("./mediaUrlService.js", () => ({
   authorizeTrackArtworkList: (...args) => mockAuthorizeTrackArtworkList(...args),
 }));
 
+import { decodeTrackCursor, encodeTrackCursor } from "../utils/trackPagination.js";
 import {
-  decodeTrackCursor,
-  encodeTrackCursor,
   getTrackCollection,
   getTrackCollectionPage,
 } from "./trackCollectionService.js";

@@ -1,56 +1,6 @@
 import { queryToDatabase } from "./dbService.js";
 import { authorizeTrackArtworkList } from "./mediaUrlService.js";
-
-export const DEFAULT_PAGE_SIZE = 24;
-export const MAX_PAGE_SIZE = 100;
-
-export function encodeTrackCursor(track) {
-  if (!track?.created_at || !track?.id) return null;
-
-  const createdAt = track.cursor_timestamp ?? new Date(track.created_at).toISOString();
-  return Buffer.from(
-    JSON.stringify({ createdAt, id: track.id }),
-  ).toString("base64url");
-}
-
-export function decodeTrackCursor(cursor) {
-  if (!cursor) return null;
-
-  try {
-    const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    const { createdAt } = value;
-    const id = Number(value.id);
-
-    if (typeof createdAt !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\d{3})?Z$/.test(createdAt) ||
-        !Number.isFinite(Date.parse(createdAt)) ||
-        !Number.isInteger(id) || id < 1 || id > 2147483647) {
-      throw new Error("Invalid cursor");
-    }
-
-    return { createdAt, id };
-  } catch {
-    throw new Error("Invalid track cursor");
-  }
-}
-
-function normalizeLimit(limit) {
-  const parsedLimit = Number(limit ?? DEFAULT_PAGE_SIZE);
-  if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > MAX_PAGE_SIZE) {
-    throw new Error(`Track page limit must be between 1 and ${MAX_PAGE_SIZE}`);
-  }
-  return parsedLimit;
-}
-
-function normalizePage(page) {
-  if (page == null) return null;
-
-  const parsedPage = Number(page);
-  if (!Number.isInteger(parsedPage) || parsedPage < 1 || parsedPage > 2147483647) {
-    throw new Error("Track page must be a positive integer");
-  }
-  return parsedPage;
-}
+import { encodeTrackCursor, validateTrackPagination } from "../utils/trackPagination.js";
 
 function buildScope(scope, userId, values) {
   if (scope === "public") return "NOT tracks.is_private";
@@ -97,20 +47,10 @@ export async function getTrackCollection(scope, userId) {
   return authorizeTrackArtworkList(rows);
 }
 
-export async function getTrackCollectionPage({
-  scope,
-  userId,
-  limit,
-  cursor,
-  page,
-}) {
-  const pageSize = normalizeLimit(limit);
-  const decodedCursor = decodeTrackCursor(cursor);
-  const pageNumber = normalizePage(page);
-
-  if (decodedCursor && pageNumber) {
-    throw new Error("Use either a track cursor or page number, not both");
-  }
+export async function getTrackCollectionPage({ scope, userId, ...pagination }) {
+  const { value, error } = validateTrackPagination(pagination);
+  if (error) throw error;
+  const { limit: pageSize, cursor: decodedCursor, page: pageNumber } = value;
 
   const values = [];
   const conditions = [buildScope(scope, userId, values)];

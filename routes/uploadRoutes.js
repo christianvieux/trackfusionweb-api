@@ -44,7 +44,6 @@ router.get("/constraints", authenticateToken, (_req, res) => {
 // upload track
 router.post("/track", authenticateToken, async (req, res) => {
   try {
-    // Validate with track schema
     const { error, value } = uploadTrackSchema.validate(req.body);
     if (error) {
       return sendSafeError(req, res, 400, {
@@ -82,15 +81,9 @@ router.post("/track", authenticateToken, async (req, res) => {
       return sendSafeError(req, res, 400, objectError);
     }
 
-    const jobId = (
-      await addMediaJob(trackUploadQueue, userId, "track", {
-        ...value,
-        userId,
-        referenceId: req.referenceId,
-      }, options)
-    ).id;
-    // send jobId to client, job started
-    res.status(202).json({ jobId });
+    const data = { ...value, userId, referenceId: req.referenceId };
+    const job = await addMediaJob(trackUploadQueue, userId, "track", data, options);
+    res.status(202).json({ jobId: job.id });
   } catch (error) {
     logDiagnostic(error, {
       code: "UPLOAD_QUEUE_FAILED",
@@ -137,7 +130,6 @@ router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
 // upload profile-picture
 router.post("/profile-picture", authenticateToken, async (req, res) => {
   try {
-    // Validate with profile picture schema
     const { error, value } = uploadReferenceSchema.validate(req.body.imageUrl);
     if (error) {
       return res.status(400).json({ error: error.details[0].message });
@@ -149,15 +141,12 @@ router.post("/profile-picture", authenticateToken, async (req, res) => {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 
-    const jobId = (
-      await addMediaJob(profilePictureUploadQueue, userId, "profile-picture", {
-        userId,
-        imageUrl,
-        referenceId: req.referenceId,
-      }, buildUploadJobOptions("profile", userId, imageUrl.key))
-    ).id;
-    // send jobId to client, job started
-    res.status(202).json({ jobId });
+    const options = buildUploadJobOptions("profile", userId, imageUrl.key);
+    const data = { userId, imageUrl, referenceId: req.referenceId };
+    const job = await addMediaJob(
+      profilePictureUploadQueue, userId, "profile-picture", data, options,
+    );
+    res.status(202).json({ jobId: job.id });
   } catch (error) {
     console.error("Error uploading profile picture", { code: error.code });
     res.status(500).json({ error: "Failed to upload profile picture" });

@@ -131,3 +131,22 @@ test.each([
   expect(job.discard).toHaveBeenCalledTimes(permanent ? 1 : 0);
   expect(s3Service.copyValidatedUpload).not.toHaveBeenCalled();
 });
+
+test("a competing attempt that commits during validation wins under the owner lock", async () => {
+  const job = profileJob();
+  job.data = { userId: 7, trackUrl: { key: "uploads/7/test.wav" } };
+  const track = { id: 9, image_url: "covers/7/existing.webp" };
+  queryToDatabase
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ rows: [track] });
+  s3Service.generateSecureUrl.mockResolvedValueOnce("signed-cover");
+
+  await expect(processTrack(job)).resolves.toEqual({ id: 9, image_url: "signed-cover" });
+  expect(queryToDatabase).toHaveBeenNthCalledWith(
+    2, expect.stringContaining("pg_advisory_xact_lock"), ["7"],
+  );
+  expect(s3Service.downloadToTemp).toHaveBeenCalledTimes(1);
+  expect(s3Service.copyValidatedUpload).not.toHaveBeenCalled();
+  expect(queryToDatabase).toHaveBeenCalledTimes(3);
+});

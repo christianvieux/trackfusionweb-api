@@ -9,6 +9,11 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import {
+  checkLegacyRetirementLive,
+  legacyRetirementChanges,
+  LEGACY_RETIREMENT,
+} from "./retireLegacyEc2.js";
 
 const ENVELOPE_MAGIC = Buffer.from("TFPLAN01", "ascii");
 const NONCE_BYTES = 12;
@@ -413,6 +418,10 @@ export function renderPlanSummary(analysis) {
 }
 
 function deploymentIdentity(environment = process.env) {
+  const operation = environment.TERRAFORM_OPERATION || "deploy-standalone";
+  if (operation !== "deploy-standalone" && operation !== LEGACY_RETIREMENT) {
+    throw new Error("Unknown Terraform workflow operation");
+  }
   return {
     repository: requireString(
       environment.GITHUB_REPOSITORY,
@@ -426,6 +435,7 @@ function deploymentIdentity(environment = process.env) {
       "GITHUB_RUN_ATTEMPT",
       /^[1-9][0-9]*$/,
     ),
+    ...(operation === LEGACY_RETIREMENT ? { operation } : {}),
   };
 }
 
@@ -437,6 +447,7 @@ export function terraformPlanAad(environment = process.env) {
     `RunId=${identity.runId}`,
     `RunAttempt=${identity.runAttempt}`,
     "Purpose=TerraformPlan",
+    ...(identity.operation ? [`Operation=${identity.operation}`] : []),
   ].join("\n"), "utf8");
 }
 
@@ -516,6 +527,9 @@ export function verifyPlanMetadata(
 ) {
   const expected = deploymentIdentity(environment);
   if (metadata?.version !== 1) throw new Error("Terraform plan metadata version is invalid");
+  if (metadata.operation !== expected.operation) {
+    throw new Error("Terraform plan metadata operation does not match this workflow run");
+  }
   for (const [name, value] of Object.entries(expected)) {
     if (metadata[name] !== value) {
       throw new Error(`Terraform plan metadata ${name} does not match this workflow run`);
@@ -540,6 +554,7 @@ function usage() {
   return [
     "Usage:",
     "  terraformDeployment.js analyze <plan.json> <summary.md>",
+    "  terraformDeployment.js verify-retirement [plan.json]",
     "  terraformDeployment.js encrypt <plan> <encrypted-plan> <key-file>",
     "  terraformDeployment.js decrypt <encrypted-plan> <plan> <key-file>",
     "  terraformDeployment.js metadata-create <plan> <metadata.json>",
@@ -550,10 +565,33 @@ function usage() {
 export function runCli(argv = process.argv.slice(2), environment = process.env) {
   const [command, ...args] = argv;
   if (command === "analyze" && args.length === 2) {
-    const analysis = analyzeTerraformPlan(JSON.parse(readFileSync(args[0], "utf8")));
+    const plan = JSON.parse(readFileSync(args[0], "utf8"));
+    if (environment.TERRAFORM_OPERATION === LEGACY_RETIREMENT) {
+      const changes = legacyRetirementChanges(plan);
+      const rows = changes.map((address) => `- Delete \`${address}\``);
+      writePrivateFile(args[1], [
+        "### TrackFusionWeb legacy EC2 retirement",
+        "",
+        ...(rows.length ? rows : ["No legacy AWS resource deletions are planned."]),
+        "",
+        "The retirement gate checked the original instance, root volume, Elastic IP, and association.",
+        "",
+      ].join("\n"));
+      console.log("Legacy retirement plan is within the approved scope");
+      return;
+    }
+    const analysis = analyzeTerraformPlan(plan);
     writePrivateFile(args[1], renderPlanSummary(analysis));
     if (!analysis.safe) throw new Error("Terraform plan contains blocked actions");
     console.log(analysis.hasChanges ? "Terraform plan is safe for approval" : "Terraform plan has no resource changes");
+    return;
+  }
+  if (command === "verify-retirement" && args.length <= 1
+    && environment.TERRAFORM_OPERATION === LEGACY_RETIREMENT) {
+    const changes = args.length ? legacyRetirementChanges(JSON.parse(readFileSync(args[0], "utf8"))) : [];
+    checkLegacyRetirementLive(changes);
+    console.log(args.length ? "Live legacy resources match the retirement plan"
+      : "Verified the legacy instance is terminated and its root volume and Elastic IP are gone");
     return;
   }
   if (command === "encrypt" && args.length === 3) {

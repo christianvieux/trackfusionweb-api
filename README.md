@@ -416,7 +416,7 @@ KMS-encrypted SSM `SecureString` parameters before generating the protected
 runtime environment.
 
 After the standalone host is provisioned, bootstrap its runtime, app, and TLS
-before selecting `deploy_standalone` in a manual GitHub Actions run on `main`.
+before selecting `deploy-standalone` in a manual GitHub Actions run on `main`.
 The workflow uses short-lived AWS credentials and targets the instance and
 address in the reviewed Terraform plan. The HTTPS check reaches that address
 using the configured API hostname. Any public DNS cutover requires a separate
@@ -429,6 +429,11 @@ changes must pass the workflow plan gate before an authorized apply. Non-secret
 production settings belong in `deploy/ec2/production-managed.env`; secret
 values belong only in the approved encrypted parameter store. Never put a
 secret in a command argument, terminal transcript, log, ticket, or document.
+
+The `retire-legacy-ec2` operation is reserved for the original TrackFusionWeb
+host. It requires a dedicated protected environment and verifies the fixed
+resource identities before applying the reviewed plan. The normal standalone
+deployment uses its existing safety gate.
 
 Secret creation and rotation must use the protected operator procedure and
 metadata-only verification. A `DATABASE_URL` rotation also requires a

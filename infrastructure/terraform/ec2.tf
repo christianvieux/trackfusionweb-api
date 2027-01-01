@@ -7,8 +7,10 @@ removed {
 }
 
 locals {
+  legacy_api_instance_id = "i-003f490e99fd1054d"
+
   # Keep the existing alarm and IAM targets until those resources are reviewed separately.
-  retained_api_instance_id = var.enable_standalone_ec2 ? aws_instance.standalone[0].id : "i-003f490e99fd1054d"
+  retained_api_instance_id = var.enable_standalone_ec2 ? aws_instance.standalone[0].id : local.legacy_api_instance_id
 }
 
 resource "aws_instance" "standalone" {

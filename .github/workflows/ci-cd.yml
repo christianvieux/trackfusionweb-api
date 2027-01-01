@@ -5,10 +5,14 @@ on:
   push:
   workflow_dispatch:
     inputs:
-      deploy_standalone:
-        description: Deploy to an approved standalone EC2 server
-        type: boolean
-        default: false
+      operation:
+        description: Select the production operation
+        type: choice
+        default: verify
+        options:
+          - verify
+          - deploy-standalone
+          - retire-legacy-ec2
 
 permissions:
   contents: read
@@ -176,7 +180,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
-      inputs.deploy_standalone
+      (inputs.operation == 'deploy-standalone' || inputs.operation == 'retire-legacy-ec2')
     permissions:
       contents: read
     steps:
@@ -196,6 +200,7 @@ jobs:
         env:
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          TERRAFORM_OPERATION: ${{ inputs.operation }}
         run: node scripts/verifyProductionEnvironments.js
 
   terraform-plan:
@@ -213,7 +218,8 @@ jobs:
       AWS_ACCOUNT_ID: "020457827871"
       TERRAFORM_VERSION: 1.17.0
       TF_IN_AUTOMATION: "true"
-      TF_VAR_enable_standalone_ec2: "true"
+      TERRAFORM_OPERATION: ${{ inputs.operation }}
+      TF_VAR_enable_standalone_ec2: ${{ inputs.operation == 'deploy-standalone' && 'true' || 'false' }}
       TF_VAR_developer_ssh_cidr: ${{ vars.DEVELOPER_SSH_CIDR }}
     outputs:
       artifact_name: ${{ steps.identify.outputs.artifact_name }}
@@ -312,23 +318,31 @@ jobs:
             exit 1
           fi
 
+          if [[ $plan_status == 2 || $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+            if ! node scripts/terraformDeployment.js analyze "$plan_json" "$summary_file"; then
+              if [[ -f $summary_file ]]; then cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"; fi
+              exit 1
+            fi
+            cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+            node scripts/terraformDeployment.js verify-retirement "$plan_json"
+          fi
+
           case "$plan_status" in
             0)
               printf 'has_changes=false\n' >> "$GITHUB_OUTPUT"
               {
                 echo '### Terraform plan safety gate'
                 echo
-                echo 'No infrastructure changes were detected; application deployment may continue without apply.'
+                echo 'No infrastructure changes were detected.'
               } >> "$GITHUB_STEP_SUMMARY"
               ;;
             2)
-              if ! node scripts/terraformDeployment.js analyze "$plan_json" "$summary_file"; then
-                cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
-                exit 1
-              fi
-              cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
-
               encryption_context="Repository=${GITHUB_REPOSITORY},Commit=${GITHUB_SHA},RunId=${GITHUB_RUN_ID},RunAttempt=${GITHUB_RUN_ATTEMPT},Purpose=TerraformPlan"
+              if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+                encryption_context+=",Operation=${TERRAFORM_OPERATION}"
+              fi
               aws kms generate-data-key \
                 --key-id alias/TrackFusionWeb-Terraform-Plans \
                 --key-spec AES_256 \
@@ -345,6 +359,8 @@ jobs:
               printf 'has_changes=true\n' >> "$GITHUB_OUTPUT"
               ;;
           esac
+
+          if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then exit 0; fi
 
           instance_id="$(jq -r '.planned_values.outputs.api_instance_id.value // empty' "$plan_json")"
           public_ip="$(jq -r '.planned_values.outputs.api_public_ip.value // empty' "$plan_json")"
@@ -378,7 +394,7 @@ jobs:
     needs: terraform-plan
     if: needs.terraform-plan.outputs.has_changes == 'true'
     environment:
-      name: production-infrastructure
+      name: ${{ inputs.operation == 'retire-legacy-ec2' && 'production-legacy-retirement' || 'production-infrastructure' }}
     permissions:
       actions: read
       contents: read
@@ -388,6 +404,7 @@ jobs:
       AWS_ACCOUNT_ID: "020457827871"
       TERRAFORM_VERSION: 1.17.0
       TF_IN_AUTOMATION: "true"
+      TERRAFORM_OPERATION: ${{ inputs.operation }}
     steps:
       - name: Check out the exact planned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -411,7 +428,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           aws-region: ${{ env.AWS_REGION }}
-          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/TrackFusionWeb-GitHub-Terraform-Apply_Role
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/${{ inputs.operation == 'retire-legacy-ec2' && 'TrackFusionWeb-GitHub-Legacy-Retirement_Role' || 'TrackFusionWeb-GitHub-Terraform-Apply_Role' }}
           role-session-name: TrackFusionWeb-Apply-${{ github.run_id }}
           allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
 
@@ -458,6 +475,9 @@ jobs:
 
           node scripts/terraformDeployment.js metadata-verify "$metadata"
           encryption_context="Repository=${GITHUB_REPOSITORY},Commit=${GITHUB_SHA},RunId=${GITHUB_RUN_ID},RunAttempt=${GITHUB_RUN_ATTEMPT},Purpose=TerraformPlan"
+          if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+            encryption_context+=",Operation=${TERRAFORM_OPERATION}"
+          fi
           aws kms decrypt \
             --key-id alias/TrackFusionWeb-Terraform-Plans \
             --ciphertext-blob "fileb://${encrypted_key}" \
@@ -476,10 +496,13 @@ jobs:
             exit 1
           fi
           if ! node scripts/terraformDeployment.js analyze "$plan_json" "$summary_file"; then
-            cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+            if [[ -f $summary_file ]]; then cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"; fi
             exit 1
           fi
           cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+            node scripts/terraformDeployment.js verify-retirement "$plan_json"
+          fi
 
           if ! terraform -chdir=infrastructure/terraform apply \
             -auto-approve \
@@ -490,6 +513,9 @@ jobs:
             >"$apply_log" 2>&1; then
             echo "::error::Terraform apply failed; application deployment is blocked and sensitive diagnostics remain off the log."
             exit 1
+          fi
+          if [[ $TERRAFORM_OPERATION == retire-legacy-ec2 ]]; then
+            node scripts/terraformDeployment.js verify-retirement
           fi
 
       - name: Remove plan files from the runner
@@ -505,7 +531,7 @@ jobs:
       always() &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
-      inputs.deploy_standalone &&
+      inputs.operation == 'deploy-standalone' &&
       needs.terraform-plan.result == 'success' &&
       (needs.terraform-plan.outputs.has_changes == 'false' || needs.terraform-apply.result == 'success')
     environment: production

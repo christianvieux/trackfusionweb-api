@@ -49,6 +49,7 @@ export async function generateOtp(req, res) {
     console.error("Unable to generate verification code", {
       code: error.code || "OTP_GENERATION_FAILED",
     });
+    if (error.code === "INVALID_EMAIL") return res.status(400).json({ error: error.message });
     if (error.code === "OTP_RATE_LIMITED") {
       return res.status(429).json({ error: error.message });
     }
@@ -79,7 +80,7 @@ export async function verifyOtp(req, res) {
     console.error("Unable to verify code", {
       code: error.code || "OTP_VERIFICATION_FAILED",
     });
-    if (error.code === "INVALID_OTP") {
+    if (error.code === "INVALID_OTP" || error.code === "INVALID_EMAIL") {
       return res.status(400).json({ error: error.message });
     }
     res.status(500).json({ error: "Internal server error" });

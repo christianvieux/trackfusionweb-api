@@ -31,7 +31,7 @@ export async function register(req, res) {
     ) {
       return res.status(409).json({ error: "Username or email already exists" });
     }
-    if (error.code === "INVALID_REGISTRATION_GRANT") {
+    if (error.code === "INVALID_REGISTRATION_GRANT" || error.code === "INVALID_EMAIL") {
       return res.status(400).json({ error: error.message });
     }
 

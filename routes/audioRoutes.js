@@ -20,7 +20,7 @@ router.get("/status/:jobId", async (req, res) => {
     const progress = job.progress();
 
     if (state === "failed") {
-      return res.status(400).send({ state, progress, error: job.failedReason || "Unknown error" });
+      return res.status(400).send({ state, progress, error: "Audio conversion failed" });
     }
     if (state === "completed") {
       return res.send({ state, progress, result: job.returnvalue });
@@ -30,36 +30,34 @@ router.get("/status/:jobId", async (req, res) => {
     return res.status(503).json({ error: "Failed to get status" });
   }
 });
-router.get("/result/:jobId", async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
 
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: "Job not found" });
+async function loadConversion(req, res, next) {
+  try {
+    const job = await audioQueue.getJob(req.params.jobId);
+    if (!userOwnsJob(job, req.user.id)) {
+      return res.status(404).send({ error: "Job not found" });
+    }
+    res.locals.conversion = job.returnvalue;
+    next();
+  } catch {
+    res.status(503).send({ error: "Audio result is temporarily unavailable" });
   }
+}
 
-  if (job.returnvalue) {
-    res.send(job.returnvalue);
-  } else {
-    res.status(404).send({ error: "Result not found" });
-  }
+router.get("/result/:jobId", loadConversion, (_req, res) => {
+  if (!res.locals.conversion) return res.status(404).send({ error: "Result not found" });
+  res.send(res.locals.conversion);
 });
-router.get('/download/:jobId', async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
 
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: 'Job not found' });
-  }
+router.get("/download/:jobId", loadConversion, (_req, res) => {
+  const filePath = res.locals.conversion?.file_path;
+  if (!filePath) return res.status(404).send({ error: "File not found" });
 
-  if (job.returnvalue && job.returnvalue.file_path) {
-    const filePath = job.returnvalue.file_path;
-    res.download(filePath, path.basename(filePath), (err) => {
-      if (!err) return;
-      if (res.headersSent) return res.destroy(err);
-      res.status(err.code === "ENOENT" ? 404 : 500).send({ error: "Failed to download file" });
-    });
-  } else {
-    res.status(404).send({ error: 'File not found' });
-  }
+  res.download(filePath, path.basename(filePath), (err) => {
+    if (!err) return;
+    if (res.headersSent) return res.destroy(err);
+    res.status(err.code === "ENOENT" ? 404 : 500).send({ error: "Failed to download file" });
+  });
 });
 
 // Route to analyze audio
@@ -91,7 +89,7 @@ router.post("/analyze", async (req, res) => {
       message: 'Analysis started' 
     });
   } catch (error) {
-    console.error("Error queueing analysis:", error);
+    console.error("Error queueing analysis", { code: error.code });
     res.status(500).json({ error: "Failed to start analysis" });
   }
 });
@@ -107,7 +105,8 @@ router.get("/analysis-status/:jobId", async (req, res) => {
       state,
       progress: job._progress,
       result: job.returnvalue,
-      error: job.failedReason,
+      // Bull retains failedReason after a successful retry.
+      error: state === "failed" ? "Audio analysis failed. Please try again." : undefined,
     };
 
     res.json(response);

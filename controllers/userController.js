@@ -43,7 +43,7 @@ export async function updateCurrentUserAvatar(req, res) {
     const avatar = await saveAvatarForUser(req.user.id, validation.value);
     return res.status(200).json({ avatar });
   } catch (error) {
-    console.error("Error saving avatar:", error);
+    console.error("Error saving avatar", { code: error.code });
     return res.status(500).json({ error: "Unable to save avatar" });
   }
 }

@@ -4,8 +4,6 @@ import { resolveAllowedBrowserOrigins } from '../utils/browserOrigins.js';
 
 const allowedOrigins = resolveAllowedBrowserOrigins();
 
-console.log('Allowed Origins:', allowedOrigins);
-
 const corsOptions = {
   origin: function(origin, callback) {
     // Allow requests with no origin (like mobile apps, curl, etc)
@@ -16,7 +14,6 @@ const corsOptions = {
     if (allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      console.log(`CORS blocked origin: ${origin}`);
       const error = new Error('Origin not allowed by CORS');
       error.status = 403;
       error.code = 'CORS_ORIGIN_DENIED';

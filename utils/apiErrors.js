@@ -25,6 +25,6 @@ export function logDiagnostic(error, { code, referenceId, context, jobId } = {})
     context,
     jobId,
     errorName: error?.name,
-    message: error?.message || String(error),
+    status: error?.$metadata?.httpStatusCode ?? error?.statusCode,
   });
 }

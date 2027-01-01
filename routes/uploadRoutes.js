@@ -190,7 +190,7 @@ router.post("/profile-picture", authenticateToken, async (req, res) => {
     // send jobId to client, job started
     res.status(202).json({ jobId });
   } catch (error) {
-    console.error("Error uploading profile picture:", error);
+    console.error("Error uploading profile picture", { code: error.code });
     res.status(500).json({ error: "Failed to upload profile picture" });
   }
 });

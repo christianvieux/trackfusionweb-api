@@ -12,7 +12,6 @@ import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
 import { getOwnedJobStatus } from "../queue/jobStatus.js";
 import { getUploadConstraints } from "../utils/uploadConstraints.js";
 import {
-  safeUploadFailure,
   publicUploadFailure,
   uploadTrackSchema,
 } from "../utils/trackUploadRequest.js";
@@ -130,28 +129,23 @@ router.post("/track", authenticateToken, async (req, res) => {
   }
 });
 
-// check status for uploaded file being processed
+function uploadStatus({ job, state }, referenceId) {
+  return {
+    id: job.id,
+    state,
+    attemptsMade: job.attemptsMade,
+    progress: job._progress,
+    result: job.returnvalue,
+    ...(state === "failed" ? publicUploadFailure(job.data.failure || job.failedReason) : {}),
+    referenceId: job.data.referenceId || referenceId,
+  };
+}
+
 router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
   try {
     const status = await getOwnedJobStatus(trackUploadQueue, req.params.jobId, req.user.id);
     if (!status) return res.status(404).json({ error: "Upload job not found" });
-    const { job, state } = status;
-
-    const mappedFailure = state === "failed"
-      ? job.data.failure || safeUploadFailure(job.failedReason)
-      : {};
-    const failure = mappedFailure.code ? publicUploadFailure(mappedFailure) : {};
-    const response = {
-      id: job.id,
-      state,
-      attemptsMade: job.attemptsMade,
-      progress: job._progress,
-      result: job.returnvalue,
-      ...failure,
-      referenceId: job.data.referenceId || req.referenceId,
-    };
-
-    res.json(response);
+    res.json(uploadStatus(status, req.referenceId));
   } catch (error) {
     logDiagnostic(error, {
       code: "UPLOAD_STATUS_FAILED",
@@ -203,21 +197,7 @@ router.get(
     try {
       const status = await getOwnedJobStatus(profilePictureUploadQueue, req.params.jobId, req.user.id);
       if (!status) return res.status(404).json({ error: "Upload job not found" });
-      const { job, state } = status;
-
-      const response = {
-        id: job.id,
-        state,
-        attemptsMade: job.attemptsMade,
-        progress: job._progress,
-        result: job.returnvalue,
-        ...(state === "failed"
-          ? publicUploadFailure(job.data.failure || job.failedReason)
-          : {}),
-        referenceId: job.data.referenceId || req.referenceId,
-      };
-
-      res.json(response);
+      res.json(uploadStatus(status, req.referenceId));
     } catch (error) {
       res.status(500).json({ error: "Failed to get status" });
     }

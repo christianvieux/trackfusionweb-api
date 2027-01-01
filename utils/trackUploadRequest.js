@@ -102,7 +102,8 @@ export function safeUploadFailure(reason) {
   if (/invalid audio|audio file structure|analyze audio|validate audio/i.test(message)) {
     return { code: "INVALID_AUDIO", error: "We couldn't read this audio file. Try another supported file.", permanent: true };
   }
-  if (/upload file not found|no such key|notfound/i.test(message)) {
+  // A DNS lookup failure (ENOTFOUND) says nothing about the object.
+  if (/upload file not found|no such key|\bNotFound\b/i.test(message)) {
     return { code: "UPLOAD_EXPIRED", error: "The temporary upload expired. Select the files and try again.", permanent: true };
   }
 

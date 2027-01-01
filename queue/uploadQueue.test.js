@@ -116,3 +116,18 @@ test("a replaced source prevents insertion and keeps the upload retryable", asyn
   expect(queryToDatabase.mock.calls.some(([sql]) => sql.includes("INSERT"))).toBe(false);
   expect(job.discard).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["Failed to download file: getaddrinfo ENOTFOUND storage", "PROCESSING_FAILED", false],
+  ["Upload file not found", "UPLOAD_EXPIRED", true],
+])("only permanent download failures stop retries for %s", async (reason, code, permanent) => {
+  const job = profileJob();
+  job.data = { userId: 7, trackUrl: { key: "uploads/7/test.wav" } };
+  queryToDatabase.mockResolvedValueOnce({ rows: [] });
+  s3Service.downloadToTemp.mockRejectedValueOnce(new Error(reason));
+
+  await expect(processTrack(job)).rejects.toThrow(reason);
+  expect(job.data.failure).toMatchObject({ code, permanent });
+  expect(job.discard).toHaveBeenCalledTimes(permanent ? 1 : 0);
+  expect(s3Service.copyValidatedUpload).not.toHaveBeenCalled();
+});

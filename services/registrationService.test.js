@@ -9,7 +9,7 @@ jest.mock("./dbService.js", () => ({
   queryToDatabase: (...args) => mockQuery(...args),
   withTransaction: (...args) => mockWithTransaction(...args),
 }));
-jest.mock("../utils/otpUtils.js", () => ({
+jest.mock("./otpService.js", () => ({
   generateOtpCode: (...args) => mockGenerateOtpCode(...args),
   consumeOtpCodeWithQuery: (...args) => mockConsumeOtpCodeWithQuery(...args),
 }));

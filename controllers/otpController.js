@@ -1,19 +1,12 @@
-// controllers/otpController.js
-import {
-  isOtpCooldownActive,
-} from "../utils/otpUtils.js";
+import { isOtpCooldownActive } from "../services/otpService.js";
 import {
   startRegistration,
   verifyRegistration,
 } from "../services/registrationService.js";
 import Joi from "joi";
+import { emailRequestSchema } from "../utils/validationsUtils.js";
 
-const otpIdentitySchema = Joi.object({
-  email: Joi.string().trim().lowercase().email().required().messages({
-    "string.empty": "Email is required",
-    "string.email": "Enter a valid email address",
-    "any.required": "Email is required",
-  }),
+const otpIdentitySchema = emailRequestSchema.keys({
   purpose: Joi.string().valid("registration").required(),
 });
 

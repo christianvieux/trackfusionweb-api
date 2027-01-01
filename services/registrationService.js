@@ -7,7 +7,7 @@ import { hashPassword } from "../utils/passwordUtils.js";
 import {
   consumeOtpCodeWithQuery,
   generateOtpCode,
-} from "../utils/otpUtils.js";
+} from "./otpService.js";
 
 const REGISTRATION_GRANT_EXPIRATION_MINUTES = 15;
 
@@ -57,6 +57,8 @@ export async function verifyRegistration(email, otpCode) {
       otpCode,
       "registration",
     );
+    // Return the rejection so the transaction commits the failed attempt.
+    // Throwing here would roll it back and allow unlimited guesses.
     if (!otpResult.isValid) return otpResult;
 
     await query(

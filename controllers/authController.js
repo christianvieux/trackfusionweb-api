@@ -8,6 +8,7 @@ import {
   resetPasswordWithToken,
 } from "../services/passwordService.js";
 import { getUserInfo } from "../services/userService.js";
+import { emailRequestSchema } from "../utils/validationsUtils.js";
 import { comparePassword } from "../utils/passwordUtils.js";
 import { clearCookieOptions, tokenCookieOptions } from "../utils/cookieOptions.js";
 import { resolveCookieNames } from "../utils/cookieNames.js";
@@ -96,13 +97,7 @@ export function checkSession(req, res) {
 
 export async function forgotPassword(req, res) {
   const responseMessage = "If an account exists for that email, a reset link has been sent";
-  const { error: validationError, value } = Joi.object({
-    email: Joi.string().trim().lowercase().email().required().messages({
-      "string.empty": "Email is required",
-      "string.email": "Enter a valid email address",
-      "any.required": "Email is required",
-    }),
-  }).validate(req.body);
+  const { error: validationError, value } = emailRequestSchema.validate(req.body);
   if (validationError) {
     return res.status(400).json({ error: validationError.details[0].message });
   }

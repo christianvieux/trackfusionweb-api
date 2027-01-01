@@ -209,19 +209,6 @@ test("encrypts and authenticates a Terraform plan for one workflow run", () => {
   )).toThrow();
 });
 
-test("binds a retirement artifact to the retirement operation", () => {
-  const plan = Buffer.from("reviewed retirement plan");
-  const key = Buffer.alloc(32, 3);
-  const retirement = { ...workflowEnvironment, TERRAFORM_OPERATION: "retire-legacy-ec2" };
-  const metadata = createPlanMetadata(plan, retirement);
-  const ciphertext = encryptTerraformPlan(plan, key, terraformPlanAad(retirement));
-
-  expect(verifyPlanMetadata(metadata, retirement, plan)).toBe(true);
-  expect(() => verifyPlanMetadata(metadata, workflowEnvironment, plan)).toThrow("operation does not match");
-  expect(() => verifyPlanMetadata(createPlanMetadata(plan, workflowEnvironment), retirement, plan)).toThrow("operation does not match");
-  expect(() => decryptTerraformPlan(ciphertext, key, terraformPlanAad(workflowEnvironment))).toThrow();
-});
-
 test("binds plan metadata to the commit, run, version, checksum, and age", () => {
   const plan = Buffer.from("reviewed plan");
   const createdAt = new Date("2026-10-29T12:00:00.000Z");

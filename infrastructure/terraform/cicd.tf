@@ -128,14 +128,15 @@ data "aws_iam_policy_document" "github_deploy" {
     resources = ["arn:aws:s3:::${var.audio_bucket_name}/deployments/*"]
   }
 
-  statement {
-    sid     = "RunDeploymentDocument"
-    effect  = "Allow"
-    actions = ["ssm:SendCommand"]
-    resources = [
-      "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:document/TrackFusionWeb-Deploy",
-      "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${aws_instance.api.id}",
-    ]
+  dynamic "statement" {
+    for_each = aws_instance.standalone
+
+    content {
+      sid       = "RunDeploymentDocument"
+      effect    = "Allow"
+      actions   = ["ssm:SendCommand"]
+      resources = [aws_ssm_document.deploy.arn, statement.value.arn]
+    }
   }
 
   statement {

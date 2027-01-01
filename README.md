@@ -532,9 +532,13 @@ Docker build, and infrastructure checks on pushes and pull requests.
 > Most contributors should keep the Docker and `.env.example` defaults. This
 > section is only a high-level reference for production work.
 
-Production runs behind Nginx on AWS EC2, stores private media in Amazon S3, and
-uses PostgreSQL and Redis. Terraform defines the AWS resources, and GitHub
-Actions deploys through short-lived AWS access instead of stored AWS keys.
+The API runs with PostgreSQL, Redis, and private media storage. To host it
+independently on AWS, use the standalone Nginx and EC2 configuration in this
+repository. Terraform leaves standalone compute and its Elastic IP disabled by
+default. Set `enable_standalone_ec2 = true` only for an approved provisioning
+plan and supply the AMI, subnet, and SSH settings for that environment. The
+standalone instance also enables its CloudWatch alarms and optional email
+notifications.
 
 - Infrastructure definitions: [`infrastructure/terraform/`](infrastructure/terraform/)
 - Server and Nginx configuration: [`deploy/`](deploy/)
@@ -542,10 +546,17 @@ Actions deploys through short-lived AWS access instead of stored AWS keys.
 - Blob avatar endpoint and database contract:
   [`docs/avatar-api.md`](docs/avatar-api.md)
 
-Production secret migration was completed on October 30, 2026. The EC2 host
-selects `ssm-parameter-store` and deployments retrieve `SESSION_SECRET`,
-`JWT_SECRET`, `DATABASE_URL`, and `RESEND_API_KEY` from KMS-encrypted SSM
-`SecureString` parameters before generating the protected runtime environment.
+The standalone EC2 host selects `ssm-parameter-store`. Deployments retrieve
+`SESSION_SECRET`, `JWT_SECRET`, `DATABASE_URL`, and `RESEND_API_KEY` from
+KMS-encrypted SSM `SecureString` parameters before generating the protected
+runtime environment.
+
+After the standalone host is provisioned, bootstrap its runtime, app, and TLS
+before selecting `deploy-standalone` in a manual GitHub Actions run on `main`.
+The workflow uses short-lived AWS credentials and targets the instance and
+address in the reviewed Terraform plan. The HTTPS check reaches that address
+using the configured API hostname. Any public DNS cutover requires a separate
+review.
 
 Production infrastructure and settings changes are restricted operator work.
 Submit reviewed changes through the protected GitHub Actions workflows from

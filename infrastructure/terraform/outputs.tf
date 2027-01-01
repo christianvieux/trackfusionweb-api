@@ -1,20 +1,20 @@
 output "api_instance_id" {
-  description = "TrackFusionWeb API EC2 instance ID."
-  value       = aws_instance.api.id
+  description = "Standalone API EC2 instance ID when enabled."
+  value       = one(aws_instance.standalone[*].id)
 }
 
 output "api_public_ip" {
-  description = "Stable Elastic IPv4 address for the TrackFusionWeb API."
-  value       = aws_eip.api.public_ip
+  description = "Stable Elastic IPv4 address for the standalone API when enabled."
+  value       = one(aws_eip.standalone[*].public_ip)
 }
 
 output "api_dns_a_record" {
-  description = "A record to configure manually in IONOS after the Elastic IP is associated."
-  value = {
+  description = "Standalone API DNS record for a separately approved cutover."
+  value = var.enable_standalone_ec2 ? {
     name  = var.api_domain_name
     type  = "A"
-    value = aws_eip.api.public_ip
-  }
+    value = aws_eip.standalone[0].public_ip
+  } : null
 }
 
 output "audio_bucket_name" {

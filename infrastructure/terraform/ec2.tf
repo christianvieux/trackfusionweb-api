@@ -1,4 +1,14 @@
-resource "aws_instance" "api" {
+removed {
+  from = aws_instance.api
+
+  lifecycle {
+    destroy = true
+  }
+}
+
+resource "aws_instance" "standalone" {
+  count = var.enable_standalone_ec2 ? 1 : 0
+
   ami                         = var.instance_ami
   instance_type               = var.instance_type
   key_name                    = var.key_name

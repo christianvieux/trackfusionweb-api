@@ -1,7 +1,5 @@
 import { getUploadConstraints } from "./uploadConstraints.js";
 import {
-  safeUploadFailure,
-  publicUploadFailure,
   updateTrackSchema,
   uploadTrackSchema,
 } from "./trackUploadRequest.js";
@@ -56,31 +54,6 @@ test("allows optional category, genre, and mood metadata", () => {
 
   expect(error).toBeUndefined();
   expect(value).toEqual(expect.objectContaining({ genre: [], mood: [] }));
-});
-
-test("maps worker details to safe client errors", () => {
-  expect(safeUploadFailure("Failed to validate audio file: corrupt atom")).toEqual({
-    code: "INVALID_AUDIO",
-    error: "We couldn't read this audio file. Try another supported file.",
-    permanent: true,
-  });
-  expect(safeUploadFailure("ECONNRESET storage.internal.local")).toEqual({
-    code: "PROCESSING_FAILED",
-    error: "We couldn't process this track. Please try again.",
-    permanent: false,
-  });
-});
-
-test("serializes only safe worker failure fields", () => {
-  expect(publicUploadFailure({
-    code: "PROCESSING_FAILED",
-    error: "We couldn't process this track. Please try again.",
-    permanent: false,
-    stack: "private stack",
-  })).toEqual({
-    code: "PROCESSING_FAILED",
-    error: "We couldn't process this track. Please try again.",
-  });
 });
 
 test("allows an empty optional description when an owner updates a track", () => {

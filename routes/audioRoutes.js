@@ -6,8 +6,7 @@ import { audioConversionQueue } from "../queue/audioConversionQueue.js";
 import { audioAnalysisQueue } from "../queue/audioAnalysisQueue.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { analyzeAudioSchema } from "../utils/audioAnalysisRequest.js";
-import { withActiveJobRetention } from "../queue/jobRetention.js";
-import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
+import { buildAnalysisJobOptions } from "../queue/uploadJobPolicy.js";
 import { getOwnedJobStatus, userOwnsJob } from "../queue/jobStatus.js";
 
 const router = express.Router();
@@ -73,19 +72,14 @@ router.post("/analyze", async (req, res) => {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 
-    const { jobId } = buildUploadJobOptions("analysis", req.user.id, `${trackUrl.key}\0${bpmRange}`);
-    const job = await addMediaJob(audioAnalysisQueue, req.user.id,
-      {
-        userId: req.user.id,
-        trackUrl,
-        bpmRange,
-      },
-      withActiveJobRetention({ jobId, attempts: 2, backoff: 1000 }),
-    );
+    const userId = req.user.id;
+    const options = buildAnalysisJobOptions(userId, trackUrl.key, bpmRange);
+    const data = { userId, trackUrl, bpmRange };
+    const job = await addMediaJob(audioAnalysisQueue, userId, data, options);
 
-    res.status(202).json({ 
+    res.status(202).json({
       jobId: job.id,
-      message: 'Analysis started' 
+      message: "Analysis started",
     });
   } catch (error) {
     console.error("Error queueing analysis", { code: error.code });

@@ -12,7 +12,7 @@ import { belongsToUserUpload, s3Service } from "../services/s3Service.js";
 import { getUserById } from '../services/userService.js';
 import { cleanupFiles } from '../utils/cleanup.js';
 import { getUploadConstraints } from '../utils/uploadConstraints.js';
-import { safeUploadFailure } from '../utils/trackUploadRequest.js';
+import { classifyUploadFailure } from "./uploadJobPolicy.js";
 import { logDiagnostic } from '../utils/apiErrors.js';
 
 const trackUploadQueue = createQueue("file-processing");
@@ -26,7 +26,7 @@ async function downloadUpload(key, userId, media, maxBytes, tempFiles) {
 }
 
 async function recordFailure(job, error, context) {
-  const failure = safeUploadFailure(error.message);
+  const failure = classifyUploadFailure(error.message);
   if (failure.permanent) job.discard();
   await job.update({ ...job.data, failure }).catch(() => {});
   logDiagnostic(error, { code: failure.code, referenceId: job.data.referenceId, context, jobId: job.id });

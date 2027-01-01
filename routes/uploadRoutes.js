@@ -8,11 +8,10 @@ import {
 } from "../queue/uploadQueue.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { belongsToUserUpload, s3Service } from "../services/s3Service.js";
-import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
+import { buildUploadJobOptions, publicUploadFailure } from "../queue/uploadJobPolicy.js";
 import { getOwnedJobStatus } from "../queue/jobStatus.js";
 import { getUploadConstraints, MEBIBYTE } from "../utils/uploadConstraints.js";
 import {
-  publicUploadFailure,
   uploadReferenceSchema,
   uploadTrackSchema,
 } from "../utils/trackUploadRequest.js";

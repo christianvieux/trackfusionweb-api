@@ -1,3 +1,4 @@
+import { TRACK_CATEGORIES, TRACK_GENRES, TRACK_MOODS } from "../utils/trackAttributes.js";
 import { loadSecretFiles } from "../utils/secretFiles.js";
 import dotenv from "dotenv";
 import pg from "pg";
@@ -112,40 +113,9 @@ const expectedColumns = {
 };
 
 const expectedEnumLabels = {
-  category_enum: ["Music", "Sound Effect", "Voice Over", "Ambience", "Other"],
-  genre_enum: [
-    "Pop",
-    "Rock",
-    "Hip Hop",
-    "Electronic",
-    "Classical",
-    "Jazz",
-    "R&B",
-    "Country",
-    "Folk",
-    "Metal",
-    "Blues",
-    "Reggae",
-    "World",
-    "Latin",
-    "Alternative",
-    "Indie",
-  ],
-  mood_enum: [
-    "Happy",
-    "Sad",
-    "Energetic",
-    "Calm",
-    "Angry",
-    "Romantic",
-    "Dark",
-    "Epic",
-    "Funny",
-    "Dramatic",
-    "Mysterious",
-    "Peaceful",
-    "Tense",
-  ],
+  category_enum: TRACK_CATEGORIES,
+  genre_enum: TRACK_GENRES,
+  mood_enum: TRACK_MOODS,
 };
 
 const expectedTables = Object.keys(expectedColumns);

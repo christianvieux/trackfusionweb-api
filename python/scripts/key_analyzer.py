@@ -1,10 +1,8 @@
 import json
-import os
 import sys
 
-import librosa
 import numpy as np
-from analysis_features import pitch_profile
+from analysis_features import load_analysis_audio, pitch_profile
 
 
 NOTE_NAMES = np.array(["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"])
@@ -13,12 +11,11 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 
 
 def analyze_key(file_path):
-    target_rate = os.getenv("AUDIO_ANALYSIS_SAMPLE_RATE")
-    audio, sample_rate = librosa.load(
-        file_path, sr=int(target_rate) if target_rate else None, mono=True
-    )
+    audio, sample_rate = load_analysis_audio(file_path)
     profile = pitch_profile(audio, sample_rate)
 
+    # The reference profiles start on C. Rotate them one semitone at a time
+    # to compare the measured pitch strengths with all 24 major and minor keys.
     candidates = []
     for tonic in range(12):
         major_score = np.corrcoef(profile, np.roll(MAJOR_PROFILE, tonic))[0, 1]

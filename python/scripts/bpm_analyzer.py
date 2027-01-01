@@ -1,28 +1,26 @@
 import json
-import os
 import sys
 
-import librosa
-from analysis_features import estimate_tempo
+from analysis_features import load_analysis_audio, estimate_tempo
 
 
 def analyze_bpm(file_path, min_bpm=50, max_bpm=200):
     if min_bpm <= 0 or max_bpm <= min_bpm:
         raise ValueError("BPM range must contain positive values with min below max")
 
-    target_rate = os.getenv("AUDIO_ANALYSIS_SAMPLE_RATE")
-    audio, sample_rate = librosa.load(
-        file_path, sr=int(target_rate) if target_rate else None, mono=True
-    )
-    detected_bpm = estimate_tempo(audio, sample_rate, (min_bpm + max_bpm) / 2)
+    audio, sample_rate = load_analysis_audio(file_path)
+    midpoint = (min_bpm + max_bpm) / 2
+    detected_bpm = estimate_tempo(audio, sample_rate, midpoint)
 
-    octave_candidates = [
-        detected_bpm * (2 ** octave)
-        for octave in range(-4, 5)
-        if min_bpm <= detected_bpm * (2 ** octave) <= max_bpm
-    ]
+    # The same pulse can be counted at half or double speed. For example,
+    # 160 BPM fits the 50–100 range when counted as 80 BPM.
+    octave_candidates = []
+    for octave in range(-4, 5):
+        candidate = detected_bpm * (2 ** octave)
+        if min_bpm <= candidate <= max_bpm:
+            octave_candidates.append(candidate)
+
     if octave_candidates:
-        midpoint = (min_bpm + max_bpm) / 2
         detected_bpm = min(octave_candidates, key=lambda bpm: abs(bpm - midpoint))
 
     return round(detected_bpm, 3)

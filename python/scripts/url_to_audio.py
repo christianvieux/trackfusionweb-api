@@ -1,4 +1,5 @@
-# python/scripts/url_to_audio.py
+"""Convert a URL for the legacy worker and report the result file on stdout."""
+
 import sys
 import yt_dlp
 import traceback
@@ -7,16 +8,34 @@ import json
 import urllib.parse
 
 def sanitize_filename(filename):
-    sanitized_filename = urllib.parse.quote(filename)
-    return sanitized_filename
+    return urllib.parse.quote(filename)
+
+
+def converted_file_path(download_path, output_format):
+    base, _ = os.path.splitext(download_path)
+    expected_path = f"{base}.{output_format}"
+    if os.path.isfile(expected_path):
+        return expected_path
+
+    # Preserve the legacy fallback when the downloader leaves an M4A file.
+    original_path = f"{base}.m4a"
+    if not os.path.isfile(original_path):
+        raise FileNotFoundError(f"File not found: {expected_path}")
+    os.rename(original_path, expected_path)
+    return expected_path
+
 
 def download_audio(url, format, output_dir):
     proxy_url = os.getenv('YT_DLP_PROXY_URL')
 
-    def progress_hook(d):
-        if d['status'] == 'downloading':
-            # Print progress to stderr so it doesn't mix with the final JSON output
-            print(f"Downloading: {d['_percent_str']} at {d['_speed_str']} ETA {d['_eta_str']}", file=sys.stdout, flush=True)
+    def progress_hook(progress):
+        if progress['status'] == 'downloading':
+            # The worker reads percentages and the RESULT_FILE marker from stdout.
+            print(
+                f"Downloading: {progress['_percent_str']} "
+                f"at {progress['_speed_str']} ETA {progress['_eta_str']}",
+                flush=True,
+            )
 
     ydl_opts = {
         'format': 'bestaudio',
@@ -35,28 +54,14 @@ def download_audio(url, format, output_dir):
         if proxy_url:
             encoded_proxy_url = urllib.parse.quote(proxy_url, safe=":/@?")
             ydl_opts['proxy'] = encoded_proxy_url
-            
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl: 
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            file_path = ydl.prepare_filename(info)
-            base, ext = os.path.splitext(file_path)
-            expected_file_path = f"{base}.{format}"
-
-            if not os.path.isfile(expected_file_path):
-                original_file_path = f"{base}.m4a"
-                if os.path.isfile(original_file_path):
-                    if format == 'aac':
-                        os.rename(original_file_path, expected_file_path)
-                    else:
-                        os.rename(original_file_path, f"{base}.{format}")
-                else:
-                    raise FileNotFoundError(f"File not found: {expected_file_path}")
-
+            expected_file_path = converted_file_path(ydl.prepare_filename(info), format)
             sanitized_filename = sanitize_filename(os.path.basename(expected_file_path))
             sanitized_file_path = os.path.join(output_dir, sanitized_filename)
             os.rename(expected_file_path, sanitized_file_path)
 
-            # Create a temporary file for the result
             result_file = os.path.join(output_dir, "result.json")
             result = {
                 "title": info.get("title"),
@@ -64,11 +69,9 @@ def download_audio(url, format, output_dir):
                 "file_name": sanitized_filename
             }
 
-            # Write the result to the temporary file
             with open(result_file, 'w') as f:
                 json.dump(result, f)
 
-            # Print only the path to the result file
             print(f"RESULT_FILE:{result_file}", flush=True)
 
     except yt_dlp.utils.DownloadError as e:
@@ -78,6 +81,7 @@ def download_audio(url, format, output_dir):
         traceback.print_exc(file=sys.stderr)
         print(f"ERROR:{str(e)}", file=sys.stderr, flush=True)
         sys.exit(1)
+
 
 if __name__ == "__main__":
     url = sys.argv[1]

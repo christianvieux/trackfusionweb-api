@@ -1,9 +1,9 @@
-import { authorizeTrackUrl } from "./trackController.js";
-import { queryToDatabase } from "../services/dbService.js";
-import { s3Service } from "../services/s3Service.js";
+import { authorizeTrackUrl } from "./trackService.js";
+import { queryToDatabase } from "./dbService.js";
+import { s3Service } from "./s3Service.js";
 
-jest.mock("../services/dbService.js", () => ({ queryToDatabase: jest.fn() }));
-jest.mock("../services/s3Service.js", () => ({ s3Service: { generateSecureUrl: jest.fn() } }));
+jest.mock("./dbService.js", () => ({ queryToDatabase: jest.fn() }));
+jest.mock("./s3Service.js", () => ({ s3Service: { generateSecureUrl: jest.fn() } }));
 
 test("playback rechecks visibility and signs with the current credentials on every request", async () => {
   const visible = { rows: [{ url: "tracks/1/song.wav" }] };

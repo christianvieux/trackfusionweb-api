@@ -4,10 +4,10 @@ import {
   deleteTrack,
   favoriteTrack,
   getTrack,
-  listTracks,
   unfavoriteTrack,
   updateTrack,
-} from "../controllers/trackController.js";
+} from "../services/trackService.js";
+import { listTracks } from "../controllers/trackController.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { databaseId } from "../utils/validationsUtils.js";
 import { updateTrackSchema } from "../utils/trackUploadRequest.js";

@@ -70,6 +70,18 @@ const COLOR_SET = new Set(AVATAR_COLORS);
 const SEED_PATTERN = /^[0-9a-z]{1,6}$/;
 const AVATAR_FIELDS = ["shape", "expression", "color", "seed"];
 
+// The left join has no row for users who have never saved an avatar.
+// Profiles and track creators both return null in that case.
+export const avatarJsonSql = `CASE
+  WHEN user_avatars.user_id IS NULL THEN NULL
+  ELSE json_build_object(
+    'shape', user_avatars.shape,
+    'expression', user_avatars.expression,
+    'color', user_avatars.color,
+    'seed', user_avatars.seed
+  )
+END`;
+
 export function validateAvatarConfig(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { error: "Avatar configuration is required" };

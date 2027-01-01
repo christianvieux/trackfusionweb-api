@@ -1,5 +1,5 @@
 import { deleteIfUnreferenced, mediaReviewState } from "./mediaCleanup.js";
-import { deleteTrack } from "../controllers/trackController.js";
+import { deleteTrack } from "./trackService.js";
 import { queryToDatabase } from "./dbService.js";
 import { enqueueMediaDeletion } from "../queue/mediaCleanupQueue.js";
 

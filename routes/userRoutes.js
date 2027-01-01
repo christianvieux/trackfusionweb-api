@@ -1,10 +1,7 @@
 // routes/userRoutes.js
 import express from "express";
-import {
-  getPublicUserInfoFromId,
-  updateCurrentUserAvatar,
-} from "../controllers/userController.js";
-import { isEmailRegistered } from "../services/userService.js";
+import { updateCurrentUserAvatar } from "../controllers/userController.js";
+import { getPublicUserProfile, isEmailRegistered } from "../services/userService.js";
 import { register } from "../controllers/registrationController.js";
 import { otpLimiter } from "../middlewares/limiterConfig.js";
 import { databaseId, emailRequestSchema } from "../utils/validationsUtils.js";
@@ -55,7 +52,7 @@ router.get("/info/:userId", async (req, res) => {
   }
 
   try {
-    const userInfo = await getPublicUserInfoFromId(userId);
+    const userInfo = await getPublicUserProfile(userId);
 
     if (!userInfo) {
       return res.status(404).json({ error: "User not found" });

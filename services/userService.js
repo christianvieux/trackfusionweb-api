@@ -1,3 +1,5 @@
+import { avatarJsonSql } from "./avatarService.js";
+import { authorizeMediaReference } from "./mediaUrlService.js";
 import { queryToDatabase } from "./dbService.js";
 import { normalizeEmail } from "../utils/emailUtils.js";
 
@@ -23,4 +25,22 @@ export async function getUserById(userId, query = queryToDatabase) {
     [userId],
   );
   return rows[0];
+}
+
+export async function getPublicUserProfile(userId) {
+  const query = `
+    SELECT users.id,
+           users.username,
+           users.profile_picture_url,
+           users.updated_at,
+           users.created_at,
+           ${avatarJsonSql} AS avatar
+      FROM users
+      LEFT JOIN user_avatars ON user_avatars.user_id = users.id
+     WHERE users.id = $1`;
+  const { rows: [user] } = await queryToDatabase(query, [userId]);
+  if (user?.profile_picture_url) {
+    user.profile_picture_url = await authorizeMediaReference(user.profile_picture_url);
+  }
+  return user;
 }

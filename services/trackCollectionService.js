@@ -1,3 +1,4 @@
+import { avatarJsonSql } from "./avatarService.js";
 import { queryToDatabase } from "./dbService.js";
 import { authorizeTrackArtworkList } from "./mediaUrlService.js";
 import { encodeTrackCursor, validateTrackPagination } from "../utils/trackPagination.js";
@@ -48,81 +49,27 @@ export async function getTrackCollection(scope, userId) {
 }
 
 export async function getTrackCollectionPage({ scope, userId, ...pagination }) {
-  const { value, error } = validateTrackPagination(pagination);
+  const { value: pageOptions, error } = validateTrackPagination(pagination);
   if (error) throw error;
-  const { limit: pageSize, cursor: decodedCursor, page: pageNumber } = value;
+  const { limit: pageSize, page: pageNumber } = pageOptions;
 
   const values = [];
-  const conditions = [buildScope(scope, userId, values)];
+  const scopeCondition = buildScope(scope, userId, values);
   let totalCount = null;
 
   if (pageNumber) {
     const countResult = await queryToDatabase(
       `SELECT COUNT(*) AS total_count
          FROM tracks
-        WHERE ${conditions[0]}`,
-      [...values],
+        WHERE ${scopeCondition}`,
+      values,
     );
     totalCount = Number(countResult.rows[0]?.total_count || 0);
   }
 
-  if (decodedCursor) {
-    values.push(decodedCursor.createdAt, decodedCursor.id);
-    const createdAtParameter = `$${values.length - 1}`;
-    const idParameter = `$${values.length}`;
-    conditions.push(
-      `(tracks.created_at < ${createdAtParameter} OR (tracks.created_at = ${createdAtParameter} AND tracks.id < ${idParameter}))`,
-    );
-  }
-
-  values.push(pageSize + 1);
-  const limitParameter = `$${values.length}`;
-  let offsetClause = "";
-  if (pageNumber) {
-    values.push((pageNumber - 1) * pageSize);
-    offsetClause = `OFFSET $${values.length}`;
-  }
-  const result = await queryToDatabase(
-    `WITH page AS MATERIALIZED (
-       SELECT tracks.*
-         FROM tracks
-        WHERE ${conditions.join(" AND ")}
-        ORDER BY tracks.created_at DESC, tracks.id DESC
-        LIMIT ${limitParameter}
-        ${offsetClause}
-     )
-     SELECT page.*,
-            to_char(page.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp,
-            favorite_counts.favorites_count,
-            json_build_object(
-              'id', creators.id,
-              'username', creators.username,
-              'avatar', CASE
-                WHEN creator_avatars.user_id IS NULL THEN NULL
-                ELSE json_build_object(
-                  'shape', creator_avatars.shape,
-                  'expression', creator_avatars.expression,
-                  'color', creator_avatars.color,
-                  'seed', creator_avatars.seed
-                )
-              END
-            ) AS creator
-       FROM page
-       JOIN users creators ON creators.id = page.creator_id
-       LEFT JOIN user_avatars creator_avatars
-         ON creator_avatars.user_id = creators.id
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) AS favorites_count
-           FROM track_interactions interaction
-          WHERE interaction.track_id = page.id
-            AND interaction.interaction_type = 'like'
-       ) favorite_counts ON TRUE
-      ORDER BY page.created_at DESC, page.id DESC`,
-    values,
-  );
-
-  const hasNextPage = result.rows.length > pageSize;
-  const pageRows = result.rows.slice(0, pageSize);
+  const rows = await fetchPageRows(scopeCondition, values, pageOptions);
+  const hasNextPage = rows.length > pageSize;
+  const pageRows = rows.slice(0, pageSize);
   // The pg Date parser truncates microseconds. Keep the exact database
   // boundary in the opaque cursor without adding fields to the response.
   const tracks = await authorizeTrackArtworkList(
@@ -145,4 +92,63 @@ export async function getTrackCollectionPage({ scope, userId, ...pagination }) {
     tracks,
     pageInfo,
   };
+}
+
+async function fetchPageRows(scopeCondition, scopeValues, pagination) {
+  const { limit: pageSize, cursor: decodedCursor, page: pageNumber } = pagination;
+  const values = [...scopeValues];
+  const conditions = [scopeCondition];
+  if (decodedCursor) {
+    values.push(decodedCursor.createdAt, decodedCursor.id);
+    const createdAtParameter = `$${values.length - 1}`;
+    const idParameter = `$${values.length}`;
+    // Tracks created at the same instant are ordered by descending ID.
+    conditions.push(`(
+      tracks.created_at < ${createdAtParameter}
+      OR (tracks.created_at = ${createdAtParameter} AND tracks.id < ${idParameter})
+    )`);
+  }
+
+  // The extra row tells cursor clients whether another page exists.
+  values.push(pageSize + 1);
+  const limitParameter = `$${values.length}`;
+  let offsetClause = "";
+  if (pageNumber) {
+    values.push((pageNumber - 1) * pageSize);
+    offsetClause = `OFFSET $${values.length}`;
+  }
+
+  // Materialize the page first so PostgreSQL only looks up creators and
+  // counts favorites for this window, even on a large collection.
+  const { rows } = await queryToDatabase(
+    `WITH page AS MATERIALIZED (
+       SELECT tracks.*
+         FROM tracks
+        WHERE ${conditions.join(" AND ")}
+        ORDER BY tracks.created_at DESC, tracks.id DESC
+        LIMIT ${limitParameter}
+        ${offsetClause}
+     )
+     SELECT page.*,
+            to_char(page.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp,
+            favorite_counts.favorites_count,
+            json_build_object(
+              'id', creators.id,
+              'username', creators.username,
+              'avatar', ${avatarJsonSql}
+            ) AS creator
+       FROM page
+       JOIN users creators ON creators.id = page.creator_id
+       LEFT JOIN user_avatars
+         ON user_avatars.user_id = creators.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS favorites_count
+           FROM track_interactions interaction
+          WHERE interaction.track_id = page.id
+            AND interaction.interaction_type = 'like'
+       ) favorite_counts ON TRUE
+      ORDER BY page.created_at DESC, page.id DESC`,
+    values,
+  );
+  return rows;
 }

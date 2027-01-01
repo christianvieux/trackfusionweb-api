@@ -38,10 +38,8 @@ test_preflight_rejects_missing_email_secret() {
     "${staging_directory}/scripts/validateEnvironment.js"
   cp "${repository_root}/scripts/productionParameters.js" \
     "${staging_directory}/scripts/productionParameters.js"
-  cp "${repository_root}/utils/loadEnv.js" \
-    "${staging_directory}/utils/loadEnv.js"
-  cp "${repository_root}/utils/browserOrigins.js" \
-    "${staging_directory}/utils/browserOrigins.js"
+  # Stage the validator's local imports as they appear in the release archive.
+  cp "${repository_root}"/utils/*.js "${staging_directory}/utils/"
   cp "${repository_root}/deploy/ec2/reconcile-environment-file.sh" \
     "${staging_directory}/deploy/ec2/reconcile-environment-file.sh"
   cp "${repository_root}/deploy/ec2/reconcile-production-environment.sh" \

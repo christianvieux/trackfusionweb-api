@@ -42,6 +42,11 @@ function clientOptions(config, endpoint) {
   return options;
 }
 
+// Recovery must recognize the same cover key even before the track row exists.
+export function trackCoverKey(userId, jobId) {
+  return `covers/${userId}/${jobId}-cover.webp`;
+}
+
 export class S3Service {
   constructor(environment = process.env) {
     this.environment = environment;
@@ -275,8 +280,8 @@ export class S3Service {
     return config.generateKey(userId, fileId, uploadKey.split("/").pop());
   }
 
-  async uploadProcessedCover(localFilePath, userId, trackId) {
-    const destinationKey = `covers/${userId}/${trackId}-cover.webp`;
+  async uploadProcessedCover(localFilePath, userId, jobId) {
+    const destinationKey = trackCoverKey(userId, jobId);
     const url = await this.uploadFile(localFilePath, destinationKey, "image/webp");
     return { key: destinationKey, url };
   }

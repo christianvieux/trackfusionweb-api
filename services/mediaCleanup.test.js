@@ -90,3 +90,12 @@ test("only old unreferenced objects are reconciliation candidates when recovery 
   expect(mediaReviewState(old, new Set([old.Key]), false, 2000)).toBe("referenced");
   expect(mediaReviewState({ ...old, LastModified: new Date(3000) }, empty, false, 2000)).toBe("recent");
 });
+
+test("a newer version with the same timestamp, size and ETag survives a retry", async () => {
+  const { run, job, storage } = fixture();
+  job.data.identity = { etag: observed.etag, modified: 1000, size: 7, version: "original" };
+  storage.getMetadata.mockResolvedValueOnce({ ...observed, versionId: "new" });
+
+  await expect(run()).resolves.toBe("replaced");
+  expect(storage.deleteFile).not.toHaveBeenCalled();
+});

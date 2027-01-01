@@ -31,6 +31,8 @@ export function mediaOwner(key) {
   return /^(?:tracks|covers|profiles|albums|uploads)\/([1-9][0-9]*)\/.+/.exec(key)?.[1];
 }
 
+// Queue admission, finalization and deletion share this transaction lock.
+// Otherwise cleanup could check for jobs just before a new upload starts.
 export function lockMediaOwner(query, ownerId) {
   return query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", [String(ownerId)]);
 }
@@ -45,30 +47,52 @@ export async function addMediaJob(queue, ownerId, ...args) {
 }
 
 export function objectIdentity(metadata) {
-  if (!metadata.etag || !Number.isFinite(metadata.lastModified?.getTime())
-      || !Number.isSafeInteger(metadata.contentLength)) throw new Error("Object identity unavailable");
+  const modified = metadata.lastModified?.getTime();
+  if (!metadata.etag || !Number.isFinite(modified) || !Number.isSafeInteger(metadata.contentLength)) {
+    throw new Error("Object identity unavailable");
+  }
   return {
-    etag: metadata.etag, modified: metadata.lastModified.getTime(),
-    size: metadata.contentLength, version: metadata.versionId ?? null,
+    etag: metadata.etag,
+    modified,
+    size: metadata.contentLength,
+    version: metadata.versionId ?? null,
   };
+}
+
+function wasReplaced(current, { identity, listed, observedBefore }) {
+  // Before the first successful inspection we can only trust the time cutoff
+  // and any listing supplied by the reconciliation script.
+  if (!identity && current.modified >= observedBefore) return true;
+  if (listed && (
+    listed.etag !== current.etag ||
+    listed.modified !== current.modified ||
+    listed.size !== current.size
+  )) {
+    return true;
+  }
+
+  // Even an identical re-upload can have the same ETag and a new version.
+  if (!identity) return false;
+  return Object.keys(current).some(field => current[field] !== identity[field]);
 }
 
 export async function deleteIfUnreferenced(job, { storage, query, hasRecovery }) {
   const { key, observedBefore } = job.data;
-  if (!mediaOwner(key) || !Number.isFinite(observedBefore)) throw new Error("Invalid media cleanup job");
+  if (!mediaOwner(key) || !Number.isFinite(observedBefore)) {
+    throw new Error("Invalid media cleanup job");
+  }
+
   const metadata = await storage.getMetadata(key);
   if (!metadata.exists) return "absent";
   const identity = objectIdentity(metadata);
-  const recorded = job.data.identity;
-  if ((!recorded && identity.modified >= observedBefore) ||
-      (job.data.listed && (job.data.listed.etag !== identity.etag ||
-       job.data.listed.modified !== identity.modified || job.data.listed.size !== identity.size)) ||
-      (recorded && Object.keys(identity).some(field => identity[field] !== recorded[field]))) {
-    return "replaced";
-  }
+  if (wasReplaced(identity, job.data)) return "replaced";
+
   if (await hasRecovery(key)) throw new Error("Recoverable media work still exists");
-  if ((await referencedMediaKeys(query, storage, key)).has(key)) return "referenced";
-  if (!recorded) await job.update({ ...job.data, identity });
+  const references = await referencedMediaKeys(query, storage, key);
+  if (references.has(key)) return "referenced";
+
+  // A retry after a lost delete response must still target the original object.
+  if (!job.data.identity) await job.update({ ...job.data, identity });
   try {
     await storage.deleteFile(key, undefined, identity.etag);
     return "deleted";

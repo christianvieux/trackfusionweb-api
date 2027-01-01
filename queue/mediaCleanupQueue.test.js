@@ -18,8 +18,8 @@ function fixture(failed, active = []) {
       exec: async () => responses,
     };
   });
-  const queue = { client: { multi: () => snapshot, pipeline }, toKey: name => name };
-  return { check: () => hasMediaRecovery([queue], {}, "7", key), pipeline };
+  const queue = { name: "file-processing", client: { multi: () => snapshot, pipeline }, toKey: name => name };
+  return { check: () => hasMediaRecovery([queue], {}, "7", key), pipeline, queue };
 }
 
 test("retained permanent failures do not block unrelated cleanup", async () => {
@@ -41,4 +41,18 @@ test("missing job data and oversized snapshots defer deletion", async () => {
   await expect(fixture([undefined]).check()).rejects.toThrow(/unavailable/);
   await expect(fixture(Array(ACTIVE_JOB_RETENTION.removeOnFail.count + 1).fill(permanent)).check())
     .rejects.toThrow(/budget/);
+});
+
+test("a track awaiting recovery protects its normalized cover", async () => {
+  const { queue } = fixture(["job-42"]);
+  queue.client.pipeline.mockReturnValue({
+    hget: jest.fn(),
+    exec: async () => [[null, JSON.stringify(upload)]],
+  });
+  const storage = { finalUploadKey: () => "tracks/7/song.wav" };
+
+  await expect(hasMediaRecovery([queue], storage, "7", "covers/7/job-42-cover.webp"))
+    .resolves.toBe(true);
+  await expect(hasMediaRecovery([queue], storage, "7", "covers/7/other-cover.webp"))
+    .resolves.toBe(false);
 });

@@ -58,6 +58,13 @@ data "aws_iam_policy_document" "legacy_retirement" {
     resources = ["arn:aws:ec2:us-east-1:${var.aws_account_id}:elastic-ip/eipalloc-05a010c0d1b4c9e79"]
   }
 
+  # EC2 authorizes disassociation against the allocation and its launch interface.
+  statement {
+    sid       = "DisassociateLegacyAddressFromInterface"
+    actions   = ["ec2:DisassociateAddress"]
+    resources = ["arn:aws:ec2:us-east-1:${var.aws_account_id}:network-interface/eni-035349b85c3c408d9"]
+  }
+
   statement {
     sid       = "DecryptLegacyRetirementPlan"
     actions   = ["kms:Decrypt"]

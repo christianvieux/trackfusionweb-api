@@ -1,4 +1,4 @@
-import { profilePictureUploadQueue } from "./uploadQueue.js";
+import { trackUploadQueue, profilePictureUploadQueue } from "./uploadQueue.js";
 import { getUserById } from "../services/userService.js";
 import { queryToDatabase } from "../services/dbService.js";
 import { enqueueMediaDeletion } from "./mediaCleanupQueue.js";
@@ -7,25 +7,28 @@ import { s3Service } from "../services/s3Service.js";
 jest.mock("./createQueue.js", () => ({
   createQueue: () => ({ process: jest.fn() }),
 }));
-jest.mock("../controllers/trackController.js", () => ({}));
+
 jest.mock("../services/userService.js", () => ({ getUserById: jest.fn() }));
 jest.mock("../services/dbService.js", () => {
   const query = jest.fn();
   return { queryToDatabase: query, withTransaction: callback => callback(query) };
 });
 jest.mock("./mediaCleanupQueue.js", () => ({ enqueueMediaDeletion: jest.fn() }));
-jest.mock("../services/audioService.js", () => ({}));
+jest.mock("../services/audioService.js", () => ({
+  audioService: { validateAudio: jest.fn().mockResolvedValue({ isValid: true, metadata: { duration: 3, format: "wav" } }) },
+}));
 jest.mock("../services/imageService.js", () => ({
   imageService: { validateImage: jest.fn().mockResolvedValue({ isValid: true }) },
 }));
 jest.mock("../utils/cleanup.js", () => ({ cleanupFiles: jest.fn() }));
 jest.mock("../utils/apiErrors.js", () => ({ logDiagnostic: jest.fn() }));
 jest.mock("../services/s3Service.js", () => ({
+  belongsToUserUpload: jest.requireActual("../services/s3Service.js").belongsToUserUpload,
   s3Service: {
-    finalUploadKey: () => "profiles/7/new.png",
+    finalUploadKey: (key, id, type) => type === "TRACK" ? "tracks/7/test.wav" : "profiles/7/new.png",
     getMetadata: jest.fn().mockResolvedValue({ exists: true, contentLength: 100, etag: '"fixture"', lastModified: new Date(1000) }),
-    downloadToTemp: jest.fn().mockResolvedValue({ filePath: "/fixture/new.png" }),
-    finalizeProfilePictureUpload: jest.fn().mockResolvedValue({ url: "profiles/7/new.png" }),
+    downloadToTemp: jest.fn().mockResolvedValue({ filePath: "/fixture/new.png", etag: "validated" }),
+    copyValidatedUpload: jest.fn().mockResolvedValue({ url: "profiles/7/new.png" }),
     generateSecureUrl: jest.fn(),
     deleteFile: jest.fn().mockResolvedValue(true),
   },
@@ -69,7 +72,7 @@ test("a retry cannot overwrite a profile image committed by a newer job", async 
   getUserById.mockResolvedValueOnce({ profile_picture_url: "profiles/7/replacement.png" });
   await expect(processProfile(job)).rejects.toThrow("Profile picture was replaced by a newer upload");
   expect(job.discard).toHaveBeenCalled();
-  expect(s3Service.finalizeProfilePictureUpload).toHaveBeenCalledTimes(1);
+  expect(s3Service.copyValidatedUpload).toHaveBeenCalledTimes(1);
   expect(s3Service.deleteFile).not.toHaveBeenCalled();
 });
 
@@ -78,10 +81,38 @@ test("profile replacement registers old media for deferred conditional cleanup",
   getUserById.mockResolvedValue({ profile_picture_url: "profiles/7/original.png" });
   s3Service.generateSecureUrl.mockResolvedValue("https://storage.example/new.png");
   queryToDatabase.mockResolvedValueOnce({}).mockResolvedValueOnce({ rowCount: 1 });
-  s3Service.getMetadata.mockResolvedValueOnce({ exists: true, contentLength: 100 })
+  s3Service.getMetadata
     .mockResolvedValueOnce({ exists: true, contentLength: 80, etag: '"old"', lastModified: new Date(1000) });
   await expect(processProfile(job)).resolves.toBe("https://storage.example/new.png");
+  expect(s3Service.copyValidatedUpload).toHaveBeenCalledWith("uploads/7/new.png", "profiles/7/new.png", "validated");
   expect(enqueueMediaDeletion).toHaveBeenCalledWith("profiles/7/original.png",
     expect.any(Number), 60_000, undefined, { etag: '"old"', size: 80, modified: 1000, version: null });
   expect(s3Service.deleteFile).not.toHaveBeenCalled();
+});
+
+const processTrack = trackUploadQueue.process.mock.calls[0][1];
+
+test("a retry after commit reuses the same track without reading staging again", async () => {
+  const job = profileJob();
+  job.data = { userId: 7, trackUrl: { key: "uploads/7/test.wav" } };
+  queryToDatabase.mockResolvedValueOnce({ rows: [{ id: 9, image_url: null }] });
+  await expect(processTrack(job)).resolves.toEqual({ id: 9, image_url: null });
+  expect(s3Service.downloadToTemp).not.toHaveBeenCalled();
+  expect(s3Service.copyValidatedUpload).not.toHaveBeenCalled();
+});
+
+test("a replaced source prevents insertion and keeps the upload retryable", async () => {
+  const job = profileJob();
+  job.data = { userId: 7, trackUrl: { key: "uploads/7/test.wav" } };
+  queryToDatabase.mockResolvedValue({ rows: [] });
+  s3Service.copyValidatedUpload.mockRejectedValueOnce(new Error("Precondition failed"));
+
+  await expect(processTrack(job)).rejects.toThrow("Precondition failed");
+
+  expect(s3Service.downloadToTemp).toHaveBeenCalledWith("uploads/7/test.wav", {
+    maxBytes: expect.any(Number), media: "Audio",
+  });
+  expect(s3Service.copyValidatedUpload).toHaveBeenCalledWith("uploads/7/test.wav", "tracks/7/test.wav", "validated");
+  expect(queryToDatabase.mock.calls.some(([sql]) => sql.includes("INSERT"))).toBe(false);
+  expect(job.discard).not.toHaveBeenCalled();
 });

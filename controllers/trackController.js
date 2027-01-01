@@ -7,41 +7,6 @@ import { databaseId } from "../utils/validationsUtils.js";
 import { getTrackCollection, getTrackCollectionPage } from '../services/trackCollectionService.js';
 const tokenCache = new NodeCache({ stdTTL: 300 }); // Cache for 5 minutes
 
-function toMetadataArray(value) {
-  if (Array.isArray(value)) return value.filter(Boolean);
-  return String(value || '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-
-// Create a new track
-export async function uploadTrackToDatabase(trackData, query = queryToDatabase) {
-  const statement = `
-    INSERT INTO tracks (name, artist, description, is_private, category, genre, mood, length, bpm, image_url, creator_id, sound_type, url)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-    RETURNING *
-  `;
-  const values = [
-    trackData.name,
-    trackData.artist,
-    trackData.description,
-    trackData.is_private,
-    trackData.category,
-    toMetadataArray(trackData.genre),
-    toMetadataArray(trackData.mood),
-    trackData["length"],
-    trackData.bpm,
-    trackData.image_url,
-    trackData.creator_id,
-    trackData.sound_type,
-    trackData.url,
-  ];
-  const result = await query(statement, values);
-  return result.rows[0];
-}
-
 export function listTracks(scope) {
   return async (req, res) => {
     let userId = req.user?.id;

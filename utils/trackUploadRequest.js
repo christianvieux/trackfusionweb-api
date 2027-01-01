@@ -44,8 +44,8 @@ export const TRACK_MOODS = [
   "Tense",
 ];
 
-const uploadReferenceSchema = Joi.object({
-  key: Joi.string().required(),
+export const uploadReferenceSchema = Joi.object({
+  key: Joi.string().trim().required(),
   // Accepted for older clients, but never retained in Redis jobs.
   uploadUrl: Joi.string().optional().strip(),
   publicUrl: Joi.string().optional().strip(),
@@ -117,10 +117,13 @@ export function safeUploadFailure(reason) {
   const audioLimit = constraints.audio.maxBytes / (1024 * 1024);
   const imageLimit = constraints.image.maxBytes / (1024 * 1024);
 
+  if (/profile picture was replaced|invalid upload key/i.test(message)) {
+    return { code: "UPLOAD_EXPIRED", error: "This upload is no longer available.", permanent: true };
+  }
   if (/image.*(?:file size exceeds|exceeds.*size)|image file exceeds/i.test(message)) {
     return { code: "IMAGE_TOO_LARGE", error: `Your artwork exceeds the ${imageLimit} MiB limit. Choose a smaller file.`, permanent: true };
   }
-  if (/audio.*(?:file size exceeds|exceeds.*size)|file size exceeds|entity too large/i.test(message)) {
+  if (/audio.*(?:file size exceeds|exceeds.*size)|audio file exceeds|file size exceeds|entity too large/i.test(message)) {
     return { code: "AUDIO_TOO_LARGE", error: `Your audio file exceeds the ${audioLimit} MiB limit. Choose a smaller file.`, permanent: true };
   }
   if (/audio duration exceeds/i.test(message)) {

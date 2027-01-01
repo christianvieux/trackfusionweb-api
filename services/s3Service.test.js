@@ -137,3 +137,24 @@ test("stops and removes a staged download that grows past its byte limit", async
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test.each(["", ".", "..", "../7/other.wav", "other/file.wav", "name?version=2", "file\\other"])(
+  "rejects a noncanonical staging filename %j", name => {
+    expect(belongsToUserUpload("uploads/42/" + name, 42)).toBe(false);
+  },
+);
+
+test("copies only the version that was downloaded for validation", async () => {
+  const service = new S3Service(localEnvironment);
+  const send = jest.spyOn(service.client, "send").mockResolvedValue({});
+  await expect(service.copyValidatedUpload("uploads/42/test.wav", "tracks/42/test.wav"))
+    .rejects.toThrow(/identity/);
+  expect(send).not.toHaveBeenCalled();
+
+  await service.copyValidatedUpload("uploads/42/test.wav", "tracks/42/test.wav", '"validated"');
+  expect(send.mock.calls[0][0].input).toMatchObject({
+    CopySource: "trackfusionweb-local/uploads/42/test.wav",
+    CopySourceIfMatch: '"validated"',
+    Key: "tracks/42/test.wav",
+  });
+});

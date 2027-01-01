@@ -1,10 +1,13 @@
 import express from "express";
 import { once } from "node:events";
 import audioRoutes from "./audioRoutes.js";
-import { audioQueue, audioAnalysisQueue } from "../queue/audioQueue.js";
+import { audioConversionQueue } from "../queue/audioConversionQueue.js";
+import { audioAnalysisQueue } from "../queue/audioAnalysisQueue.js";
 
-jest.mock("../queue/audioQueue.js", () => ({
-  audioQueue: { getJob: jest.fn() },
+jest.mock("../queue/audioConversionQueue.js", () => ({
+  audioConversionQueue: { getJob: jest.fn() },
+}));
+jest.mock("../queue/audioAnalysisQueue.js", () => ({
   audioAnalysisQueue: { getJob: jest.fn() },
 }));
 jest.mock("../middlewares/authMiddleware.js", () => ({
@@ -24,7 +27,7 @@ beforeAll(async () => {
 afterAll(() => new Promise(resolve => server.close(resolve)));
 
 test.each(["result", "download"])("%s handles queue failures and rejects another user's job", async route => {
-  audioQueue.getJob.mockRejectedValueOnce(new Error("Redis failure"))
+  audioConversionQueue.getJob.mockRejectedValueOnce(new Error("Redis failure"))
     .mockResolvedValueOnce({ data: { userId: 8 } });
   const url = base + "/" + route + "/123";
   expect((await fetch(url)).status).toBe(503);

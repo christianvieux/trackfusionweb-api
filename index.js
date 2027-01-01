@@ -68,7 +68,8 @@ async function startServer() {
   const { default: awsRoutes } = await import("./routes/awsRoutes.js");
   const { default: uploadRoutes } = await import("./routes/uploadRoutes.js");
   const { default: feedbackRoutes } = await import("./routes/feedbackRoutes.js");
-  const { audioQueue, cleanupQueue, audioAnalysisQueue } = await import("./queue/audioQueue.js");
+  const { audioConversionQueue, conversionCleanupQueue } = await import("./queue/audioConversionQueue.js");
+  const { audioAnalysisQueue } = await import("./queue/audioAnalysisQueue.js");
   const { trackUploadQueue, profilePictureUploadQueue } = await import("./queue/uploadQueue.js");
   const { startMediaCleanup } = await import("./queue/mediaCleanupQueue.js");
   const { errorHandler } = await import("./middlewares/errorHandler.js");
@@ -139,7 +140,11 @@ async function startServer() {
   app.use(errorHandler);
 
   const queues = [
-    audioQueue, cleanupQueue, audioAnalysisQueue, trackUploadQueue, profilePictureUploadQueue,
+    audioConversionQueue,
+    conversionCleanupQueue,
+    audioAnalysisQueue,
+    trackUploadQueue,
+    profilePictureUploadQueue,
   ];
   const mediaCleanupQueue = startMediaCleanup([trackUploadQueue, profilePictureUploadQueue, audioAnalysisQueue]);
   const server = http.createServer(app);

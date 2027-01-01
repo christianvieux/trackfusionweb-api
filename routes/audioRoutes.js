@@ -2,7 +2,8 @@ import express from "express";
 import { belongsToUserUpload } from "../services/s3Service.js";
 import { addMediaJob } from "../services/mediaCleanup.js";
 import path from "path";
-import { audioAnalysisQueue, audioQueue } from '../queue/audioQueue.js';
+import { audioConversionQueue } from "../queue/audioConversionQueue.js";
+import { audioAnalysisQueue } from "../queue/audioAnalysisQueue.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { analyzeAudioSchema } from "../utils/audioAnalysisRequest.js";
 import { withActiveJobRetention } from "../queue/jobRetention.js";
@@ -14,7 +15,7 @@ router.use(authenticateToken);
 
 router.get("/status/:jobId", async (req, res) => {
   try {
-    const status = await getOwnedJobStatus(audioQueue, req.params.jobId, req.user.id);
+    const status = await getOwnedJobStatus(audioConversionQueue, req.params.jobId, req.user.id);
     if (!status) return res.status(404).send({ error: "Job not found" });
     const { job, state } = status;
     const progress = job.progress();
@@ -33,7 +34,7 @@ router.get("/status/:jobId", async (req, res) => {
 
 async function loadConversion(req, res, next) {
   try {
-    const job = await audioQueue.getJob(req.params.jobId);
+    const job = await audioConversionQueue.getJob(req.params.jobId);
     if (!userOwnsJob(job, req.user.id)) {
       return res.status(404).send({ error: "Job not found" });
     }
@@ -60,7 +61,6 @@ router.get("/download/:jobId", loadConversion, (_req, res) => {
   });
 });
 
-// Route to analyze audio
 router.post("/analyze", async (req, res) => {
   try {
     const { error, value } = analyzeAudioSchema.validate(req.body);
@@ -74,7 +74,6 @@ router.post("/analyze", async (req, res) => {
     }
 
     const { jobId } = buildUploadJobOptions("analysis", req.user.id, `${trackUrl.key}\0${bpmRange}`);
-    // Add to analysis queue
     const job = await addMediaJob(audioAnalysisQueue, req.user.id,
       {
         userId: req.user.id,

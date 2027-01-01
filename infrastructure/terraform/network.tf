@@ -42,9 +42,25 @@ resource "aws_vpc_security_group_egress_rule" "all_ipv4" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# A stable public address keeps the IONOS A record valid across EC2 stop/start
-# cycles. This resource must be reviewed and applied before changing DNS.
-resource "aws_eip" "api" {
+removed {
+  from = aws_eip_association.api
+
+  lifecycle {
+    destroy = true
+  }
+}
+
+removed {
+  from = aws_eip.api
+
+  lifecycle {
+    destroy = true
+  }
+}
+
+# A stable address keeps standalone DNS valid across EC2 stop/start cycles.
+resource "aws_eip" "standalone" {
+  count  = var.enable_standalone_ec2 ? 1 : 0
   domain = "vpc"
 
   tags = {
@@ -57,7 +73,9 @@ resource "aws_eip" "api" {
   }
 }
 
-resource "aws_eip_association" "api" {
-  allocation_id = aws_eip.api.id
-  instance_id   = aws_instance.api.id
+resource "aws_eip_association" "standalone" {
+  count = var.enable_standalone_ec2 ? 1 : 0
+
+  allocation_id = aws_eip.standalone[0].id
+  instance_id   = aws_instance.standalone[0].id
 }

@@ -19,9 +19,26 @@ function section(start, end) {
 test("keeps production manual and serial without cancelling an apply", () => {
   expect(workflow).toContain("github.event_name != 'workflow_dispatch'");
   expect(workflow).toContain("github.ref != 'refs/heads/main'");
-  expect(workflow).toContain(
-    "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
+  const preflight = section("  production-preflight:", "  terraform-plan:");
+  expect(preflight).toContain("github.event_name == 'workflow_dispatch' &&");
+  expect(preflight).toContain("github.ref == 'refs/heads/main' &&");
+  expect(preflight).toContain("inputs.deploy_standalone");
+});
+
+test("requires opt-in and deploys only to the provisioned standalone target", () => {
+  const plan = section("  terraform-plan:", "  terraform-apply:");
+  const deploy = workflow.slice(workflow.indexOf("  deploy:"));
+
+  expect(workflow).toMatch(/deploy_standalone:\s+description: .+\s+type: boolean\s+default: false/);
+  expect(plan).toContain('TF_VAR_enable_standalone_ec2: "true"');
+  expect(plan).toContain(".planned_values.outputs.api_instance_id.value");
+  expect(plan).toContain(".planned_values.outputs.api_public_ip.value");
+  expect(plan.indexOf("node scripts/terraformDeployment.js analyze")).toBeLessThan(
+    plan.indexOf(".planned_values.outputs.api_instance_id.value"),
   );
+  expect(deploy).toContain("inputs.deploy_standalone &&");
+  expect(deploy).toContain("INSTANCE_ID: ${{ needs.terraform-plan.outputs.instance_id }}");
+  expect(deploy).toContain(' --resolve "${API_DOMAIN}:443:${STANDALONE_IP}"');
 });
 
 test("checks enforceable GitHub protections before any production AWS role", () => {

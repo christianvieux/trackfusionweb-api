@@ -16,8 +16,14 @@ variable "audio_bucket_name" {
   default     = "trackfusionweb-audio.s3bucket-020457827871-us-east-1-an"
 }
 
+variable "enable_standalone_ec2" {
+  description = "Provision an independent TrackFusionWeb API instance and Elastic IP."
+  type        = bool
+  default     = false
+}
+
 variable "instance_ami" {
-  description = "Pinned Ubuntu 24.04 AMI used by the imported EC2 instance. Upgrade explicitly."
+  description = "Pinned Ubuntu 24.04 AMI for the standalone API instance. Upgrade explicitly."
   type        = string
   default     = "ami-0d6dd9e8265d48906"
 }

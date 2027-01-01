@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import sharp from "sharp";
 import dotenv from "dotenv";
 import { execFileSync } from "child_process";
@@ -12,6 +13,7 @@ import {
 import os from "os";
 import path from "path";
 import { s3Service } from "../services/s3Service.js";
+import { getUploadConstraints } from "../utils/uploadConstraints.js";
 
 dotenv.config();
 
@@ -44,7 +46,7 @@ function cookieHeader() {
 
 async function rawApiRequest(
   path,
-  { method = "GET", body, useCookies = true, captureCookies = useCookies } = {},
+  { method = "GET", body, useCookies = true, captureCookies = useCookies, cookie = cookieHeader() } = {},
 ) {
   const response = await fetch(`${apiBaseUrl}${apiBasePath}${path}`, {
     method,
@@ -52,7 +54,7 @@ async function rawApiRequest(
       Accept: "application/json",
       ...(browserOrigin && { Origin: browserOrigin }),
       ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(useCookies && cookies.size ? { Cookie: cookieHeader() } : {}),
+      ...(useCookies && cookie ? { Cookie: cookie } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -247,16 +249,8 @@ const finalLogin = await apiRequest("/auth/login", {
   body: { email, password: resetPassword },
 });
 
-const uploadConstraints = await apiRequest("/upload/constraints");
-if (
-  uploadConstraints.payload.audio.maxBytes !== 100 * 1024 * 1024 ||
-  uploadConstraints.payload.image.maxBytes !== 8 * 1024 * 1024 ||
-  uploadConstraints.payload.image.minWidth !== 64 ||
-  uploadConstraints.payload.image.maxPixels !== 40_000_000 ||
-  uploadConstraints.payload.image.optional !== true
-) {
-  throw new Error("Upload constraints do not match the authoritative local policy");
-}
+const { payload: constraints } = await apiRequest("/upload/constraints");
+assert.deepEqual(constraints, getUploadConstraints(), "Upload policy differs from the local configuration");
 
 const profileImage = await sharp({
   create: {
@@ -281,8 +275,8 @@ if (!profileResponse.ok || (await profileResponse.arrayBuffer()).byteLength === 
 
 const boundaryArtwork = await sharp({
   create: {
-    width: 64,
-    height: 64,
+    width: constraints.image.minWidth,
+    height: constraints.image.minHeight,
     channels: 3,
     background: { r: 25, g: 110, b: 70 },
   },
@@ -351,9 +345,13 @@ if (duplicate.response.status !== 202 || duplicate.payload.jobId !== trackJob.pa
 }
 const playback = await apiRequest(`/tracks/${track.id}/authorized-url`);
 const audioResponse = await fetch(playback.payload.url);
-if (!audioResponse.ok || (await audioResponse.arrayBuffer()).byteLength < 44) {
+const audioBytes = Buffer.from(await audioResponse.arrayBuffer());
+if (!audioResponse.ok || audioBytes.length < 44) {
   throw new Error("Processed audio track was not browser-accessible");
 }
+const range = await fetch(playback.payload.url, { headers: { Range: "bytes=0-43" } });
+assert.equal(range.status, 206, "Signed playback must support seeking");
+assert.deepEqual(Buffer.from(await range.arrayBuffer()), audioBytes.subarray(0, 44));
 if (!track.image_url) throw new Error("Boundary artwork was not persisted");
 const artworkResponse = await fetch(track.image_url);
 if (!artworkResponse.ok || (await artworkResponse.arrayBuffer()).byteLength === 0) {
@@ -384,7 +382,7 @@ const oversizedTrack = await createUpload(
 const oversizedArtwork = await createUpload(
   "oversized.png",
   "image/png",
-  Buffer.alloc(8 * 1024 * 1024 + 1),
+  Buffer.alloc(constraints.image.maxBytes + 1),
   1,
 );
 const oversizedResponse = await rawApiRequest("/upload/track", {
@@ -645,8 +643,13 @@ if (retryAfterConflict.response.status !== 201) {
   throw new Error("Failed registration consumed its registration grant");
 }
 
-// A later privacy change must also hide the track from previous listeners.
+// Switching accounts must invalidate the previous Redis session.
+const previousCookies = cookieHeader();
 await apiRequest("/auth/login", { method: "POST", body: { email: concurrentEmail, password: initialPassword } });
+const previousSession = await apiRequest("/auth/session", { cookie: previousCookies, captureCookies: false });
+assert.equal(previousSession.payload.user, null, "The previous session remained authenticated");
+
+// A later privacy change must also hide the track from previous listeners.
 await apiRequest("/tracks/favorites", { method: "POST", body: { trackId: track.id } });
 await apiRequest("/auth/login", { method: "POST", body: { email, password: resetPassword } });
 await apiRequest(`/tracks/${track.id}`, {
@@ -709,12 +712,15 @@ console.log(JSON.stringify({
   optionalArtwork: true,
   optionalMetadata: true,
   unicodeFilenameAndTitle: true,
-  oversizedArtworkRejectedAndCleaned: true,
+  oversizedArtworkRejectedAndRetainedForCleanup: true,
   permanentMediaFailureSingleAttempt: true,
   audioUpload: true,
   m4aUpload: true,
   workerProcessing: true,
   signedMediaRetrieval: true,
+  signedRangeRequest: true,
+  previousSessionInvalidated: true,
+  privateFavoritesHidden: true,
   ownedTrackListing: true,
   ownedTrackUpdate: true,
   favoriteAddAndRemove: true,

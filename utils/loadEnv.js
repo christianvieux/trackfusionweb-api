@@ -54,7 +54,26 @@ function validateUrl(name, allowedProtocols) {
   return value;
 }
 
+// Deployment preflight runs this validator without node_modules in the staged release.
 export function validateEnvironment() {
+  const { port, apiBasePath } = validateServerSettings();
+  validateProcessingLimits();
+
+  const frontendUrl = validateUrl("FRONTEND_URL", ["http:", "https:"]);
+  const databaseUrl = validateUrl("DATABASE_URL", ["postgres:", "postgresql:"]);
+  validateUrl("REDIS_URL", ["redis:", "rediss:"]);
+  resolveStorageConfig();
+
+  const origins = validateBrowserOrigins();
+  const emailDeliveryEnabled = validateEmailDelivery();
+  if (process.env.NODE_ENV === "production") {
+    validateProductionDatabase(databaseUrl);
+    validateProductionSettings(frontendUrl, origins, emailDeliveryEnabled);
+  }
+  return { port, apiBasePath };
+}
+
+function validateServerSettings() {
   const missing = REQUIRED_ENVIRONMENT_VARIABLES.filter(
     (name) => !process.env[name]?.trim(),
   );
@@ -113,7 +132,10 @@ export function validateEnvironment() {
   if (process.env.TRUST_LOOPBACK_PROXY && !["true", "false"].includes(process.env.TRUST_LOOPBACK_PROXY)) {
     throw new Error("TRUST_LOOPBACK_PROXY must be true or false");
   }
+  return { port, apiBasePath };
+}
 
+function validateProcessingLimits() {
   if (!/^\d+(b|kb|mb|gb)$/i.test(process.env.REQUEST_BODY_LIMIT)) {
     throw new Error("REQUEST_BODY_LIMIT must be a size such as 1mb");
   }
@@ -138,13 +160,11 @@ export function validateEnvironment() {
   if (analysisRate && (!/^\d+$/.test(analysisRate) || Number(analysisRate) < 11025 || Number(analysisRate) > 48000)) {
     throw new Error("AUDIO_ANALYSIS_SAMPLE_RATE must be between 11025 and 48000");
   }
+}
 
-  const frontendUrl = validateUrl("FRONTEND_URL", ["http:", "https:"]);
-  const databaseUrl = validateUrl("DATABASE_URL", ["postgres:", "postgresql:"]);
-  validateUrl("REDIS_URL", ["redis:", "rediss:"]);
-
-  resolveStorageConfig();
-
+function validateBrowserOrigins() {
+  const browserOriginsName = browserOriginSettingName(process.env);
+  let browserOrigins = [];
   for (const name of [
     "ALLOWED_BROWSER_ORIGINS",
     "CORS_ALLOWED_ORIGINS",
@@ -152,141 +172,143 @@ export function validateEnvironment() {
     "STORAGE_CORS_ALLOWED_ORIGINS",
   ]) {
     if (process.env[name]?.trim()) {
-      parseBrowserOriginList(name, process.env[name]);
+      const origins = parseBrowserOriginList(name, process.env[name]);
+      if (name === browserOriginsName) browserOrigins = origins;
     }
   }
-  const browserOriginsName = browserOriginSettingName(process.env);
-  const browserOrigins = parseBrowserOriginList(
-    browserOriginsName,
-    process.env[browserOriginsName],
-  );
+  return { browserOriginsName, browserOrigins };
+}
 
+function validateEmailDelivery() {
   const emailDeliveryEnabled = process.env.EMAIL_DELIVERY_ENABLED === "true";
   if (!["resend", "smtp", "disabled"].includes(process.env.EMAIL_PROVIDER)) {
     throw new Error("EMAIL_PROVIDER must be resend, smtp, or disabled");
   }
-  if (emailDeliveryEnabled) {
-    if (process.env.EMAIL_PROVIDER === "disabled") {
-      throw new Error("EMAIL_PROVIDER cannot be disabled when email delivery is enabled");
-    }
+  if (!emailDeliveryEnabled) {
     if (
-      process.env.EMAIL_PROVIDER === "resend" &&
-      !process.env.RESEND_API_KEY?.trim()
+      process.env.NODE_ENV === "development" &&
+      (process.env.EXPOSE_OTP_IN_DEVELOPMENT !== "true" ||
+        process.env.EXPOSE_RESET_TOKEN_IN_DEVELOPMENT !== "true")
     ) {
       throw new Error(
-        "RESEND_API_KEY is required when email delivery is enabled",
+        "Development without email delivery requires both development token exposure flags",
       );
     }
-    if (process.env.EMAIL_PROVIDER === "smtp") {
-      if (!process.env.SMTP_HOST?.trim()) {
-        throw new Error("SMTP_HOST is required for SMTP email delivery");
-      }
-      if (!/^\d+$/.test(process.env.SMTP_PORT || "")) {
-        throw new Error("SMTP_PORT must be an integer between 1 and 65535");
-      }
-      const smtpPort = Number(process.env.SMTP_PORT);
-      if (smtpPort < 1 || smtpPort > 65535) {
-        throw new Error("SMTP_PORT must be an integer between 1 and 65535");
-      }
-      if (!['true', 'false'].includes(process.env.SMTP_SECURE || "")) {
-        throw new Error("SMTP_SECURE must be true or false");
-      }
-    }
+    return false;
   }
 
+  if (process.env.EMAIL_PROVIDER === "disabled") {
+    throw new Error("EMAIL_PROVIDER cannot be disabled when email delivery is enabled");
+  }
   if (
-    process.env.NODE_ENV === "development" &&
-    !emailDeliveryEnabled &&
-    (process.env.EXPOSE_OTP_IN_DEVELOPMENT !== "true" ||
-      process.env.EXPOSE_RESET_TOKEN_IN_DEVELOPMENT !== "true")
+    process.env.EMAIL_PROVIDER === "resend" &&
+    !process.env.RESEND_API_KEY?.trim()
   ) {
     throw new Error(
-      "Development without email delivery requires both development token exposure flags",
+      "RESEND_API_KEY is required when email delivery is enabled",
     );
   }
+  if (process.env.EMAIL_PROVIDER === "smtp") {
+    if (!process.env.SMTP_HOST?.trim()) {
+      throw new Error("SMTP_HOST is required for SMTP email delivery");
+    }
+    if (!/^\d+$/.test(process.env.SMTP_PORT || "")) {
+      throw new Error("SMTP_PORT must be an integer between 1 and 65535");
+    }
+    const smtpPort = Number(process.env.SMTP_PORT);
+    if (smtpPort < 1 || smtpPort > 65535) {
+      throw new Error("SMTP_PORT must be an integer between 1 and 65535");
+    }
+    if (!['true', 'false'].includes(process.env.SMTP_SECURE || "")) {
+      throw new Error("SMTP_SECURE must be true or false");
+    }
+  }
+  return true;
+}
 
-  if (process.env.NODE_ENV === "production") {
+function validateProductionDatabase(databaseUrl) {
+  if (
+    databaseUrl.username !== "trackfusionweb" ||
+    !databaseUrl.password ||
+    (databaseUrl.port && databaseUrl.port !== "5432") ||
+    databaseUrl.pathname !== "/trackfusionweb_db" ||
+    ["host", "user", "password", "port", "dbname", "database"].some((name) => databaseUrl.searchParams.has(name))
+  ) {
+    throw new Error(
+      "DATABASE_URL must identify the trackfusionweb production database",
+    );
+  }
+  if (!["127.0.0.1", "localhost"].includes(databaseUrl.hostname)) {
+    const allowedOptions = ["sslmode", "sslrootcert"];
+    const options = [...databaseUrl.searchParams.keys()];
     if (
-      databaseUrl.username !== "trackfusionweb" ||
-      !databaseUrl.password ||
-      (databaseUrl.port && databaseUrl.port !== "5432") ||
-      databaseUrl.pathname !== "/trackfusionweb_db" ||
-      ["host", "user", "password", "port", "dbname", "database"].some((name) => databaseUrl.searchParams.has(name))
+      databaseUrl.hostname !== process.env.PRIVATE_DATABASE_HOST ||
+      databaseUrl.searchParams.get("sslmode") !== "verify-full" ||
+      options.some((name) => !allowedOptions.includes(name)) ||
+      new Set(options).size !== options.length ||
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0"
     ) {
       throw new Error(
-        "DATABASE_URL must identify the trackfusionweb production database",
+        "A remote production DATABASE_URL requires the exact PRIVATE_DATABASE_HOST and sslmode=verify-full",
       );
     }
-    if (!["127.0.0.1", "localhost"].includes(databaseUrl.hostname)) {
-      const allowedOptions = ["sslmode", "sslrootcert"];
-      const options = [...databaseUrl.searchParams.keys()];
-      if (
-        databaseUrl.hostname !== process.env.PRIVATE_DATABASE_HOST ||
-        databaseUrl.searchParams.get("sslmode") !== "verify-full" ||
-        options.some((name) => !allowedOptions.includes(name)) ||
-        new Set(options).size !== options.length ||
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0"
-      ) {
-        throw new Error(
-          "A remote production DATABASE_URL requires the exact PRIVATE_DATABASE_HOST and sslmode=verify-full",
-        );
-      }
-    }
-    if (process.env.STORAGE_PROVIDER !== "aws-s3") {
-      throw new Error("STORAGE_PROVIDER must be aws-s3 in production");
-    }
-    if (!emailDeliveryEnabled) {
-      throw new Error("EMAIL_DELIVERY_ENABLED must be true in production");
-    }
-    if (process.env.EMAIL_PROVIDER !== "resend") {
-      throw new Error("EMAIL_PROVIDER must be resend in production");
-    }
-    if (process.env.COOKIE_SECURE !== "true") {
-      throw new Error("COOKIE_SECURE must be true in production");
-    }
-    if (frontendUrl.protocol !== "https:") {
-      throw new Error("FRONTEND_URL must use https: in production");
-    }
-    if (
-      frontendUrl.username ||
-      frontendUrl.password ||
-      frontendUrl.pathname !== "/" ||
-      frontendUrl.search ||
-      frontendUrl.hash
-    ) {
-      throw new Error(
-        "FRONTEND_URL must be an exact HTTPS origin without credentials or a path in production",
-      );
-    }
-    if (browserOrigins.some((origin) => origin.protocol !== "https:")) {
-      throw new Error(`${browserOriginsName} must use https: in production`);
-    }
-    if (
-      !browserOrigins.some((origin) => origin.origin === frontendUrl.origin)
-    ) {
-      throw new Error(
-        `${browserOriginsName} must include FRONTEND_URL in production`,
-      );
-    }
-    if (process.env.COOKIE_DOMAIN?.trim()) {
-      throw new Error("COOKIE_DOMAIN must be unset in production");
-    }
+  }
+}
 
-    for (const name of ["SESSION_SECRET", "JWT_SECRET"]) {
-      if (process.env[name].length < 32) {
-        throw new Error(`${name} must be at least 32 characters in production`);
-      }
-    }
+function validateProductionSettings(frontendUrl, origins, emailDeliveryEnabled) {
+  const { browserOriginsName, browserOrigins } = origins;
+  if (process.env.STORAGE_PROVIDER !== "aws-s3") {
+    throw new Error("STORAGE_PROVIDER must be aws-s3 in production");
+  }
+  if (!emailDeliveryEnabled) {
+    throw new Error("EMAIL_DELIVERY_ENABLED must be true in production");
+  }
+  if (process.env.EMAIL_PROVIDER !== "resend") {
+    throw new Error("EMAIL_PROVIDER must be resend in production");
+  }
+  if (process.env.COOKIE_SECURE !== "true") {
+    throw new Error("COOKIE_SECURE must be true in production");
+  }
+  if (frontendUrl.protocol !== "https:") {
+    throw new Error("FRONTEND_URL must use https: in production");
+  }
+  if (
+    frontendUrl.username ||
+    frontendUrl.password ||
+    frontendUrl.pathname !== "/" ||
+    frontendUrl.search ||
+    frontendUrl.hash
+  ) {
+    throw new Error(
+      "FRONTEND_URL must be an exact HTTPS origin without credentials or a path in production",
+    );
+  }
+  if (browserOrigins.some((origin) => origin.protocol !== "https:")) {
+    throw new Error(`${browserOriginsName} must use https: in production`);
+  }
+  if (
+    !browserOrigins.some((origin) => origin.origin === frontendUrl.origin)
+  ) {
+    throw new Error(
+      `${browserOriginsName} must include FRONTEND_URL in production`,
+    );
+  }
+  if (process.env.COOKIE_DOMAIN?.trim()) {
+    throw new Error("COOKIE_DOMAIN must be unset in production");
+  }
 
-    for (const name of [
-      "EXPOSE_OTP_IN_DEVELOPMENT",
-      "EXPOSE_RESET_TOKEN_IN_DEVELOPMENT",
-    ]) {
-      if (process.env[name] === "true") {
-        throw new Error(`${name} cannot be true in production`);
-      }
+  for (const name of ["SESSION_SECRET", "JWT_SECRET"]) {
+    if (process.env[name].length < 32) {
+      throw new Error(`${name} must be at least 32 characters in production`);
     }
   }
 
-  return { port, apiBasePath };
+  for (const name of [
+    "EXPOSE_OTP_IN_DEVELOPMENT",
+    "EXPOSE_RESET_TOKEN_IN_DEVELOPMENT",
+  ]) {
+    if (process.env[name] === "true") {
+      throw new Error(`${name} cannot be true in production`);
+    }
+  }
 }

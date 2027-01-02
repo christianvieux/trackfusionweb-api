@@ -9,11 +9,19 @@ jest.mock("./s3Service.js", () => ({
 import {
   authorizeMediaReference,
   authorizeTrackArtwork,
+  authorizeTrackArtworkList,
 } from "./mediaUrlService.js";
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  mockGenerateSecureUrl.mockReset();
 });
+
+function tracksWithArtwork(count) {
+  return Array.from({ length: count }, (_, id) => ({
+    id,
+    image_url: `covers/7/${id}.webp`,
+  }));
+}
 
 test("resolves a stored cover key through the configured storage signer", async () => {
   const signedUrl =
@@ -45,4 +53,39 @@ test("leaves missing artwork untouched and does not call storage", async () => {
 
   await expect(authorizeTrackArtwork(track)).resolves.toBe(track);
   expect(mockGenerateSecureUrl).not.toHaveBeenCalled();
+});
+
+test("limits simultaneous signatures and yields between batches without reordering tracks", async () => {
+  const tracks = tracksWithArtwork(101);
+  tracks[50].image_url = null;
+  let active = 0;
+  let peak = 0;
+  mockGenerateSecureUrl.mockImplementation(async key => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await Promise.resolve();
+    active -= 1;
+    return `signed/${key}`;
+  });
+
+  const firstTurn = new Promise(resolve => {
+    setImmediate(() => resolve(mockGenerateSecureUrl.mock.calls.length));
+  });
+  const signed = await authorizeTrackArtworkList(tracks);
+
+  expect(peak).toBeLessThanOrEqual(32);
+  expect(await firstTurn).toBeLessThan(100);
+  expect(mockGenerateSecureUrl).toHaveBeenCalledTimes(100);
+  expect(signed).toEqual(tracks.map(track => ({
+    ...track,
+    image_url: track.image_url && `signed/${track.image_url}`,
+  })));
+});
+
+test("stops starting new batches after a signing failure", async () => {
+  const tracks = tracksWithArtwork(100);
+  mockGenerateSecureUrl.mockRejectedValueOnce(new Error("Signing failed"));
+
+  await expect(authorizeTrackArtworkList(tracks)).rejects.toThrow("Signing failed");
+  expect(mockGenerateSecureUrl.mock.calls.length).toBeLessThan(tracks.length);
 });

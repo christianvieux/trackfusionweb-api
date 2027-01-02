@@ -74,7 +74,7 @@ test("uses the cursor boundary and authenticated owner for later pages", async (
     pageInfo: { limit: 24, hasNextPage: false, nextCursor: null },
   });
   expect(mockQueryToDatabase.mock.calls[0][0]).toContain("tracks.creator_id = $1");
-  expect(mockQueryToDatabase.mock.calls[0][0]).toContain("tracks.created_at < $2");
+  expect(mockQueryToDatabase.mock.calls[0][0]).toContain("(tracks.created_at, tracks.id) < ($2, $3)");
   expect(mockQueryToDatabase.mock.calls[0][1]).toEqual([
     9,
     "2026-01-02T00:00:00.000Z",

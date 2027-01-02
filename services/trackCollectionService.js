@@ -102,11 +102,9 @@ async function fetchPageRows(scopeCondition, scopeValues, pagination) {
     values.push(decodedCursor.createdAt, decodedCursor.id);
     const createdAtParameter = `$${values.length - 1}`;
     const idParameter = `$${values.length}`;
-    // Tracks created at the same instant are ordered by descending ID.
-    conditions.push(`(
-      tracks.created_at < ${createdAtParameter}
-      OR (tracks.created_at = ${createdAtParameter} AND tracks.id < ${idParameter})
-    )`);
+    // Match the index order so PostgreSQL can seek straight to the cursor,
+    // including the ID boundary for tracks created at the same instant.
+    conditions.push(`(tracks.created_at, tracks.id) < (${createdAtParameter}, ${idParameter})`);
   }
 
   // The extra row tells cursor clients whether another page exists.

@@ -1,6 +1,10 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveStorageConfig } from "../utils/storageConfig.js";
+import { Readable } from "node:stream";
 import {
   belongsToUserUpload,
-  resolveStorageConfig,
   S3Service,
 } from "./s3Service.js";
 
@@ -71,7 +75,7 @@ test("creates browser-compatible signed URLs without evaluating AWS SSO", async 
   expect(signedUrl.pathname).toContain("/trackfusionweb-local/uploads/42/");
   expect(signedUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]+$/);
   expect(signedUrl.searchParams.has("x-amz-checksum-crc32")).toBe(false);
-  expect(result.key).toMatch(/^uploads\/42\/\d+-demo_track\.mp3$/);
+  expect(result.key).toMatch(/^uploads\/42\/[a-f0-9-]{36}-demo_track\.mp3$/);
   expect(result.publicUrl).toBe(result.key);
 });
 
@@ -103,18 +107,54 @@ test("stores normalized track covers with a WebP content type", async () => {
   const service = new S3Service(localEnvironment);
   const uploadFile = jest
     .spyOn(service, "uploadFile")
-    .mockResolvedValue("covers/42/7-123-cover.webp");
-  jest.spyOn(Date, "now").mockReturnValue(123);
+    .mockResolvedValue("covers/42/7-cover.webp");
 
   await expect(
     service.uploadProcessedCover("/tmp/cover.webp", 42, 7),
   ).resolves.toEqual({
-    key: "covers/42/7-123-cover.webp",
-    url: "covers/42/7-123-cover.webp",
+    key: "covers/42/7-cover.webp",
+    url: "covers/42/7-cover.webp",
   });
   expect(uploadFile).toHaveBeenCalledWith(
     "/tmp/cover.webp",
-    "covers/42/7-123-cover.webp",
+    "covers/42/7-cover.webp",
     "image/webp",
   );
+});
+
+test("stops and removes a staged download that grows past its byte limit", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "bounded-storage-test-"));
+  const service = new S3Service(localEnvironment);
+  jest.spyOn(service.client, "send").mockResolvedValue({
+    Body: Readable.from([Buffer.alloc(4), Buffer.alloc(4)]),
+    ContentLength: 4,
+  });
+  try {
+    await expect(service.downloadToTemp("uploads/42/test.wav", { directory, maxBytes: 5 }))
+      .rejects.toThrow(/file size exceeds/);
+    expect(await readdir(directory)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(["", ".", "..", "../7/other.wav", "other/file.wav", "name?version=2", "file\\other"])(
+  "rejects a noncanonical staging filename %j", name => {
+    expect(belongsToUserUpload("uploads/42/" + name, 42)).toBe(false);
+  },
+);
+
+test("copies only the version that was downloaded for validation", async () => {
+  const service = new S3Service(localEnvironment);
+  const send = jest.spyOn(service.client, "send").mockResolvedValue({});
+  await expect(service.copyValidatedUpload("uploads/42/test.wav", "tracks/42/test.wav"))
+    .rejects.toThrow(/identity/);
+  expect(send).not.toHaveBeenCalled();
+
+  await service.copyValidatedUpload("uploads/42/test.wav", "tracks/42/test.wav", '"validated"');
+  expect(send.mock.calls[0][0].input).toMatchObject({
+    CopySource: "trackfusionweb-local/uploads/42/test.wav",
+    CopySourceIfMatch: '"validated"',
+    Key: "tracks/42/test.wav",
+  });
 });

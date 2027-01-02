@@ -21,6 +21,10 @@ ENV HOST=0.0.0.0
 ENV PORT=8081
 ENV PYTHON_EXECUTABLE=/opt/venv/bin/python
 ENV PATH="/opt/venv/bin:${PATH}"
+ENV NUMBA_CACHE_DIR=/tmp/trackfusion-numba
+ENV OPENBLAS_NUM_THREADS=1
+ENV OMP_NUM_THREADS=1
+ENV NUMBA_NUM_THREADS=1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -42,6 +46,8 @@ COPY --chown=trackfusionweb-api:trackfusionweb-api . .
 RUN mkdir -p uploads/temp \
     && chown -R trackfusionweb-api:trackfusionweb-api uploads
 
+COPY --chmod=0555 scripts/checkShutdown.js /phm-hooks/check-shutdown
+
 USER 10001:10001
 
 EXPOSE 8081
@@ -49,5 +55,5 @@ EXPOSE 8081
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/health" || exit 1
 
-ENTRYPOINT ["dumb-init", "--"]
+ENTRYPOINT ["dumb-init", "--single-child", "--"]
 CMD ["node", "index.js"]

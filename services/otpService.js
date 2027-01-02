@@ -1,7 +1,7 @@
 import crypto from "crypto";
-import { queryToDatabase, withTransaction } from "../services/dbService.js";
-import { sendVerificationEmail } from "../services/emailService.js";
-import { normalizeEmail } from "./emailUtils.js";
+import { queryToDatabase, withTransaction } from "./dbService.js";
+import { sendVerificationEmail } from "./emailService.js";
+import { normalizeEmail } from "../utils/emailUtils.js";
 
 const OTP_EXPIRATION_MINUTES = 10;
 const OTP_REQUEST_LIMIT_PER_HOUR = 5;
@@ -21,6 +21,8 @@ function hashesMatch(expectedHash, actualHash) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
+// Issuance and verification take the same lock so a resend cannot replace
+// the code between checking it and granting registration.
 async function acquireOtpLock(query, email, purpose) {
   await query(
     "SELECT pg_advisory_xact_lock(hashtext($1))",
@@ -28,7 +30,7 @@ async function acquireOtpLock(query, email, purpose) {
   );
 }
 
-async function getOtpLimitStatus(query, email, purpose) {
+async function isOtpRequestLimited(query, email, purpose) {
   const result = await query(
     `SELECT
        COUNT(*) FILTER (
@@ -44,12 +46,10 @@ async function getOtpLimitStatus(query, email, purpose) {
   );
   const { request_count: requestCount, cooldown_active: cooldownActive } = result.rows[0];
 
-  return {
-    limited: cooldownActive || requestCount >= OTP_REQUEST_LIMIT_PER_HOUR,
-  };
+  return cooldownActive || requestCount >= OTP_REQUEST_LIMIT_PER_HOUR;
 }
 
-async function validateOtpWithQuery(query, email, code, purpose, consume) {
+async function consumeActiveCode(query, email, code, purpose) {
   const normalizedEmail = normalizeEmail(email);
   await acquireOtpLock(query, normalizedEmail, purpose);
 
@@ -85,15 +85,13 @@ async function validateOtpWithQuery(query, email, code, purpose, consume) {
     return { isValid: false, reason: "OTP code not found or invalid" };
   }
 
-  if (consume) {
-    await query(
-      `UPDATE otp_codes
-          SET is_valid = FALSE,
-              used = CASE WHEN id = $3 THEN TRUE ELSE used END
-        WHERE email = $1 AND purpose = $2 AND is_valid = TRUE`,
-      [normalizedEmail, purpose, otp.id],
-    );
-  }
+  await query(
+    `UPDATE otp_codes
+        SET is_valid = FALSE,
+            used = CASE WHEN id = $3 THEN TRUE ELSE used END
+      WHERE email = $1 AND purpose = $2 AND is_valid = TRUE`,
+    [normalizedEmail, purpose, otp.id],
+  );
 
   return { isValid: true };
 }
@@ -105,8 +103,7 @@ export async function generateOtpCode(email, purpose) {
 
   const otpId = await withTransaction(async (query) => {
     await acquireOtpLock(query, normalizedEmail, purpose);
-    const { limited } = await getOtpLimitStatus(query, normalizedEmail, purpose);
-    if (limited) {
+    if (await isOtpRequestLimited(query, normalizedEmail, purpose)) {
       const error = new Error(
         "Too many verification-code requests. Please try again later.",
       );
@@ -148,14 +145,9 @@ export function consumeOtpCodeWithQuery(query, email, code, purpose) {
     throw new Error("Email, code, and purpose are required");
   }
 
-  return validateOtpWithQuery(query, email, code, purpose, true);
+  return consumeActiveCode(query, email, code, purpose);
 }
 
-export async function isOtpCooldownActive(email, purpose) {
-  const { limited } = await getOtpLimitStatus(
-    queryToDatabase,
-    normalizeEmail(email),
-    purpose,
-  );
-  return limited;
+export function isOtpCooldownActive(email, purpose) {
+  return isOtpRequestLimited(queryToDatabase, email, purpose);
 }

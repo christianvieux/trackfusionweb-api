@@ -1,78 +1,65 @@
 import express from "express";
+import { belongsToUserUpload } from "../services/s3Service.js";
+import { addMediaJob } from "../services/mediaCleanup.js";
 import path from "path";
-import { audioAnalysisQueue, audioQueue } from '../queue/audioQueue.js';
+import { audioConversionQueue } from "../queue/audioConversionQueue.js";
+import { audioAnalysisQueue } from "../queue/audioAnalysisQueue.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { analyzeAudioSchema } from "../utils/audioAnalysisRequest.js";
-import { withActiveJobRetention } from "../queue/jobRetention.js";
+import { buildAnalysisJobOptions } from "../queue/uploadJobPolicy.js";
+import { getOwnedJobStatus, userOwnsJob } from "../queue/jobStatus.js";
 
 const router = express.Router();
 router.use(authenticateToken);
 
-function userOwnsJob(job, userId) {
-  return job && String(job.data.userId) === String(userId);
+router.get("/status/:jobId", async (req, res) => {
+  try {
+    const status = await getOwnedJobStatus(audioConversionQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).send({ error: "Job not found" });
+    const { job, state } = status;
+    const progress = job.progress();
+
+    if (state === "failed") {
+      return res.status(400).send({ state, progress, error: "Audio conversion failed" });
+    }
+    if (state === "completed") {
+      return res.send({ state, progress, result: job.returnvalue });
+    }
+    return res.send({ state, progress });
+  } catch {
+    return res.status(503).json({ error: "Failed to get status" });
+  }
+});
+
+async function loadConversion(req, res, next) {
+  try {
+    const job = await audioConversionQueue.getJob(req.params.jobId);
+    if (!userOwnsJob(job, req.user.id)) {
+      return res.status(404).send({ error: "Job not found" });
+    }
+    res.locals.conversion = job.returnvalue;
+    next();
+  } catch {
+    res.status(503).send({ error: "Audio result is temporarily unavailable" });
+  }
 }
 
-
-router.get("/status/:jobId", async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
-
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: "Job not found" });
-  }
-
-  const state = await job.getState();
-  const progress = job.progress();
-  const failedReason = job.failedReason;
-
-  if (state === 'failed') {
-    return res.status(400).send({ 
-      state, 
-      progress, 
-      error: failedReason || 'Unknown error'
-    });
-  }
-
-  if (state === 'completed') {
-    const result = await job.finished();
-    return res.send({ state, progress, result });
-  }
-
-  res.send({ state, progress });
-});
-router.get("/result/:jobId", async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
-
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: "Job not found" });
-  }
-
-  if (job.returnvalue) {
-    res.send(job.returnvalue);
-  } else {
-    res.status(404).send({ error: "Result not found" });
-  }
-});
-router.get('/download/:jobId', async (req, res) => {
-  const job = await audioQueue.getJob(req.params.jobId);
-
-  if (!userOwnsJob(job, req.user.id)) {
-    return res.status(404).send({ error: 'Job not found' });
-  }
-
-  if (job.returnvalue && job.returnvalue.file_path) {
-    const filePath = job.returnvalue.file_path;
-    res.download(filePath, path.basename(filePath), (err) => {
-      if (err) {
-        console.error('Error downloading file:', err);
-        res.status(500).send({ error: 'Failed to download file' });
-      }
-    });
-  } else {
-    res.status(404).send({ error: 'File not found' });
-  }
+router.get("/result/:jobId", loadConversion, (_req, res) => {
+  if (!res.locals.conversion) return res.status(404).send({ error: "Result not found" });
+  res.send(res.locals.conversion);
 });
 
-// Route to analyze audio
+router.get("/download/:jobId", loadConversion, (_req, res) => {
+  const filePath = res.locals.conversion?.file_path;
+  if (!filePath) return res.status(404).send({ error: "File not found" });
+
+  res.download(filePath, path.basename(filePath), (err) => {
+    if (!err) return;
+    if (res.headersSent) return res.destroy(err);
+    res.status(err.code === "ENOENT" ? 404 : 500).send({ error: "Failed to download file" });
+  });
+});
+
 router.post("/analyze", async (req, res) => {
   try {
     const { error, value } = analyzeAudioSchema.validate(req.body);
@@ -81,44 +68,38 @@ router.post("/analyze", async (req, res) => {
     }
 
     const { trackUrl, bpmRange } = value;
-    if (!trackUrl.key.startsWith(`uploads/${req.user.id}/`)) {
+    if (!belongsToUserUpload(trackUrl.key, req.user.id)) {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 
-    // Add to analysis queue
-    const job = await audioAnalysisQueue.add(
-      {
-        userId: req.user.id,
-        trackUrl,
-        bpmRange,
-      },
-      withActiveJobRetention(),
-    );
+    const userId = req.user.id;
+    const options = buildAnalysisJobOptions(userId, trackUrl.key, bpmRange);
+    const data = { userId, trackUrl, bpmRange };
+    const job = await addMediaJob(audioAnalysisQueue, userId, data, options);
 
-    res.status(202).json({ 
+    res.status(202).json({
       jobId: job.id,
-      message: 'Analysis started' 
+      message: "Analysis started",
     });
   } catch (error) {
-    console.error("Error queueing analysis:", error);
+    console.error("Error queueing analysis", { code: error.code });
     res.status(500).json({ error: "Failed to start analysis" });
   }
 });
 
 router.get("/analysis-status/:jobId", async (req, res) => {
   try {
-    const job = await audioAnalysisQueue.getJob(req.params.jobId);
-    if (!userOwnsJob(job, req.user.id)) {
-      return res.status(404).json({ error: "Analysis job not found" });
-    }
-    const state = await job.getState();
+    const status = await getOwnedJobStatus(audioAnalysisQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).json({ error: "Analysis job not found" });
+    const { job, state } = status;
 
     const response = {
       id: job.id,
       state,
       progress: job._progress,
       result: job.returnvalue,
-      error: job.failedReason,
+      // Bull retains failedReason after a successful retry.
+      error: state === "failed" ? "Audio analysis failed. Please try again." : undefined,
     };
 
     res.json(response);

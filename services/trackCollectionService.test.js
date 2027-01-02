@@ -8,9 +8,9 @@ jest.mock("./mediaUrlService.js", () => ({
   authorizeTrackArtworkList: (...args) => mockAuthorizeTrackArtworkList(...args),
 }));
 
+import { decodeTrackCursor, encodeTrackCursor } from "../utils/trackPagination.js";
 import {
-  decodeTrackCursor,
-  encodeTrackCursor,
+  getTrackCollection,
   getTrackCollectionPage,
 } from "./trackCollectionService.js";
 
@@ -52,6 +52,7 @@ test("returns a bounded public page with creator data and a stable cursor", asyn
   });
   expect(mockQueryToDatabase.mock.calls[0][0]).toContain("NOT tracks.is_private");
   expect(mockQueryToDatabase.mock.calls[0][0]).toContain("json_build_object");
+  expect(mockQueryToDatabase.mock.calls[0][0]).not.toContain("total_count");
   expect(mockQueryToDatabase.mock.calls[0][1]).toEqual([3]);
 });
 
@@ -74,7 +75,7 @@ test("uses the cursor boundary and authenticated owner for later pages", async (
     pageInfo: { limit: 24, hasNextPage: false, nextCursor: null },
   });
   expect(mockQueryToDatabase.mock.calls[0][0]).toContain("tracks.creator_id = $1");
-  expect(mockQueryToDatabase.mock.calls[0][0]).toContain("tracks.created_at < $2");
+  expect(mockQueryToDatabase.mock.calls[0][0]).toContain("(tracks.created_at, tracks.id) < ($2, $3)");
   expect(mockQueryToDatabase.mock.calls[0][1]).toEqual([
     9,
     "2026-01-02T00:00:00.000Z",
@@ -92,7 +93,7 @@ test("scopes favorite pages to the authenticated user", async () => {
   expect(mockQueryToDatabase.mock.calls[0][1]).toEqual([12, 11]);
 });
 
-test("returns total metadata for a numbered page", async () => {
+test("reads a numbered page and its totals together without exposing count fields on tracks", async () => {
   const rows = [
     {
       id: 8,
@@ -100,14 +101,12 @@ test("returns total metadata for a numbered page", async () => {
       creator: { id: 4, username: "creator", avatar: null },
     },
   ];
-  mockQueryToDatabase
-    .mockResolvedValueOnce({ rows: [{ total_count: "13" }] })
-    .mockResolvedValueOnce({ rows });
+  mockQueryToDatabase.mockResolvedValueOnce({ rows: [{ ...rows[0], total_count: "13" }] });
 
   const result = await getTrackCollectionPage({
     scope: "public",
     limit: 6,
-    page: 2,
+    page: 3,
   });
 
   expect(result).toEqual({
@@ -116,15 +115,43 @@ test("returns total metadata for a numbered page", async () => {
       limit: 6,
       hasNextPage: false,
       nextCursor: null,
-      page: 2,
+      page: 3,
       totalCount: 13,
       totalPages: 3,
     },
   });
-  expect(mockQueryToDatabase.mock.calls[0][0]).toContain("COUNT(*)");
-  expect(mockQueryToDatabase.mock.calls[0][1]).toEqual([]);
-  expect(mockQueryToDatabase.mock.calls[1][0]).toContain("OFFSET $2");
-  expect(mockQueryToDatabase.mock.calls[1][1]).toEqual([7, 6]);
+  expect(mockQueryToDatabase).toHaveBeenCalledTimes(1);
+  const [sql, values] = mockQueryToDatabase.mock.calls[0];
+  expect(sql).toContain("COUNT(*) AS total_count FROM matching");
+  expect(sql).toContain("OFFSET $2");
+  expect(values).toEqual([7, 12]);
+});
+
+test.each([
+  { page: 1, totalCount: 0, totalPages: 1 },
+  { page: 4, totalCount: 13, totalPages: 3 },
+])("keeps totals without returning a placeholder on empty page $page", async (expected) => {
+  mockQueryToDatabase.mockResolvedValueOnce({
+    rows: [{ id: null, total_count: String(expected.totalCount) }],
+  });
+
+  const result = await getTrackCollectionPage({
+    scope: "public-favorites",
+    userId: 12,
+    limit: 6,
+    page: expected.page,
+  });
+
+  expect(result).toEqual({
+    tracks: [],
+    pageInfo: { ...expected, limit: 6, hasNextPage: false, nextCursor: null },
+  });
+  expect(mockAuthorizeTrackArtworkList).toHaveBeenCalledWith([]);
+  expect(mockQueryToDatabase).toHaveBeenCalledTimes(1);
+  const [sql] = mockQueryToDatabase.mock.calls[0];
+  expect(sql).toContain("favorite.user_id = $1");
+  expect(sql).toContain("NOT tracks.is_private");
+  expect(sql).not.toContain("OR tracks.creator_id");
 });
 
 test.each([
@@ -137,4 +164,26 @@ test.each([
     getTrackCollectionPage({ scope: "public", ...options }),
   ).rejects.toThrow();
   expect(mockQueryToDatabase).not.toHaveBeenCalled();
+});
+
+test("a cursor preserves the database timestamp without exposing an extra track field", async () => {
+  const cursor_timestamp = "2026-01-01T00:00:00.123456Z";
+  const track = { id: 4, created_at: new Date(cursor_timestamp) };
+  mockQueryToDatabase.mockResolvedValue({ rows: [{ ...track, cursor_timestamp }, { id: 3 }] });
+
+  const page = await getTrackCollectionPage({ scope: "public", limit: 1 });
+
+  expect(page.tracks).toEqual([track]);
+  expect(decodeTrackCursor(page.pageInfo.nextCursor)).toEqual({ createdAt: cursor_timestamp, id: 4 });
+});
+
+test.each(["favorites", "public-favorites"])("applies the same visibility to %s lists and pages", async scope => {
+  mockQueryToDatabase.mockResolvedValue({ rows: [] });
+  await getTrackCollection(scope, 42);
+  await getTrackCollectionPage({ scope, userId: 42 });
+  for (const [sql, values] of mockQueryToDatabase.mock.calls) {
+    expect(sql).toContain("NOT tracks.is_private");
+    expect(sql.includes("OR tracks.creator_id = $1")).toBe(scope === "favorites");
+    expect(values[0]).toBe(42);
+  }
 });

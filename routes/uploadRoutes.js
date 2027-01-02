@@ -1,31 +1,26 @@
 // uploadRoutes.js
 
 import express from "express";
+import { addMediaJob } from "../services/mediaCleanup.js";
 import {
   trackUploadQueue,
   profilePictureUploadQueue,
 } from "../queue/uploadQueue.js";
 import { authenticateToken } from "../middlewares/authMiddleware.js";
 import { belongsToUserUpload, s3Service } from "../services/s3Service.js";
-import { buildUploadJobOptions } from "../queue/uploadJobPolicy.js";
-import { getUploadConstraints } from "../utils/uploadConstraints.js";
+import { buildUploadJobOptions, publicUploadFailure } from "../queue/uploadJobPolicy.js";
+import { getOwnedJobStatus } from "../queue/jobStatus.js";
+import { getUploadConstraints, MEBIBYTE } from "../utils/uploadConstraints.js";
 import {
-  safeUploadFailure,
-  publicUploadFailure,
+  uploadReferenceSchema,
   uploadTrackSchema,
 } from "../utils/trackUploadRequest.js";
 import { logDiagnostic, sendSafeError } from "../utils/apiErrors.js";
 
 const router = express.Router();
 
-const uploadProfilePictureSchema = uploadTrackSchema.extract("imageUrl").required();
-
-function validationField(error) {
-  return error?.details?.[0]?.path?.[0] || undefined;
-}
-
-async function validateStoredObject(reference, rules, label) {
-  const metadata = await s3Service.getMetadata(reference.key);
+async function validateStoredObject(reference, rules, label, signal) {
+  const metadata = await s3Service.getMetadata(reference.key, signal);
   if (!metadata.exists) {
     return { code: "UPLOAD_EXPIRED", message: `The ${label} upload expired. Select it and try again.` };
   }
@@ -35,7 +30,7 @@ async function validateStoredObject(reference, rules, label) {
   if (metadata.contentLength > rules.maxBytes) {
     return {
       code: label === "audio" ? "AUDIO_TOO_LARGE" : "IMAGE_TOO_LARGE",
-      message: `Your ${label} file exceeds the ${rules.maxBytes / (1024 * 1024)} MiB limit. Choose a smaller file.`,
+      message: `Your ${label} file exceeds the ${rules.maxBytes / MEBIBYTE} MiB limit. Choose a smaller file.`,
     };
   }
   return null;
@@ -48,29 +43,17 @@ router.get("/constraints", authenticateToken, (_req, res) => {
 // upload track
 router.post("/track", authenticateToken, async (req, res) => {
   try {
-    // Validate with track schema
     const { error, value } = uploadTrackSchema.validate(req.body);
     if (error) {
       return sendSafeError(req, res, 400, {
         code: "UPLOAD_VALIDATION_FAILED",
         message: error.details[0].message,
-        field: validationField(error),
+        field: error.details[0].path[0],
       });
     }
 
     const userId = req.user.id;
-    const {
-      trackUrl,
-      imageUrl,
-      name,
-      artist,
-      description,
-      is_private,
-      category,
-      genre,
-      mood,
-      bpm,
-    } = value;
+    const { trackUrl, imageUrl } = value;
 
     if (
       !belongsToUserUpload(trackUrl.key, userId) ||
@@ -82,38 +65,24 @@ router.post("/track", authenticateToken, async (req, res) => {
       });
     }
 
+    const options = buildUploadJobOptions("track", userId, trackUrl.key);
+    const existingJob = await trackUploadQueue.getJob(options.jobId);
+    if (existingJob) return res.status(202).json({ jobId: existingJob.id });
+
     const constraints = getUploadConstraints();
+    const signal = AbortSignal.timeout(3500);
     const [trackObjectError, imageObjectError] = await Promise.all([
-      validateStoredObject(trackUrl, constraints.audio, "audio"),
-      imageUrl ? validateStoredObject(imageUrl, constraints.image, "artwork") : null,
+      validateStoredObject(trackUrl, constraints.audio, "audio", signal),
+      imageUrl ? validateStoredObject(imageUrl, constraints.image, "artwork", signal) : null,
     ]);
     const objectError = trackObjectError || imageObjectError;
     if (objectError) {
-      await Promise.allSettled([
-        s3Service.deleteFile(trackUrl.key),
-        imageUrl ? s3Service.deleteFile(imageUrl.key) : null,
-      ]);
       return sendSafeError(req, res, 400, objectError);
     }
 
-    const jobId = (
-      await trackUploadQueue.add("track", {
-        userId,
-        trackUrl,
-        imageUrl,
-        name,
-        artist,
-        description,
-        is_private,
-        category,
-        genre,
-        mood,
-        bpm,
-        referenceId: req.referenceId,
-      }, buildUploadJobOptions("track", userId, trackUrl.key))
-    ).id;
-    // send jobId to client, job started
-    res.status(202).json({ jobId });
+    const data = { ...value, userId, referenceId: req.referenceId };
+    const job = await addMediaJob(trackUploadQueue, userId, "track", data, options);
+    res.status(202).json({ jobId: job.id });
   } catch (error) {
     logDiagnostic(error, {
       code: "UPLOAD_QUEUE_FAILED",
@@ -127,30 +96,23 @@ router.post("/track", authenticateToken, async (req, res) => {
   }
 });
 
-// check status for uploaded file being processed
+function uploadStatus({ job, state }, referenceId) {
+  return {
+    id: job.id,
+    state,
+    attemptsMade: job.attemptsMade,
+    progress: job._progress,
+    result: job.returnvalue,
+    ...(state === "failed" ? publicUploadFailure(job.data.failure || job.failedReason) : {}),
+    referenceId: job.data.referenceId || referenceId,
+  };
+}
+
 router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
   try {
-    const job = await trackUploadQueue.getJob(req.params.jobId);
-    if (!job || String(job.data.userId) !== String(req.user.id)) {
-      return res.status(404).json({ error: "Upload job not found" });
-    }
-    const state = await job.getState();
-
-    const mappedFailure = state === "failed"
-      ? job.data.failure || safeUploadFailure(job.failedReason)
-      : {};
-    const failure = mappedFailure.code ? publicUploadFailure(mappedFailure) : {};
-    const response = {
-      id: job.id,
-      state,
-      attemptsMade: job.attemptsMade,
-      progress: job._progress,
-      result: job.returnvalue,
-      ...failure,
-      referenceId: job.data.referenceId || req.referenceId,
-    };
-
-    res.json(response);
+    const status = await getOwnedJobStatus(trackUploadQueue, req.params.jobId, req.user.id);
+    if (!status) return res.status(404).json({ error: "Upload job not found" });
+    res.json(uploadStatus(status, req.referenceId));
   } catch (error) {
     logDiagnostic(error, {
       code: "UPLOAD_STATUS_FAILED",
@@ -167,8 +129,7 @@ router.get("/track-status/:jobId", authenticateToken, async (req, res) => {
 // upload profile-picture
 router.post("/profile-picture", authenticateToken, async (req, res) => {
   try {
-    // Validate with profile picture schema
-    const { error, value } = uploadProfilePictureSchema.validate(req.body.imageUrl);
+    const { error, value } = uploadReferenceSchema.validate(req.body.imageUrl);
     if (error) {
       return res.status(400).json({ error: error.details[0].message });
     }
@@ -179,17 +140,14 @@ router.post("/profile-picture", authenticateToken, async (req, res) => {
       return res.status(403).json({ error: "Upload key does not belong to this user" });
     }
 
-    const jobId = (
-      await profilePictureUploadQueue.add("profile-picture", {
-        userId,
-        imageUrl,
-        referenceId: req.referenceId,
-      }, buildUploadJobOptions("profile", userId, imageUrl.key))
-    ).id;
-    // send jobId to client, job started
-    res.status(202).json({ jobId });
+    const options = buildUploadJobOptions("profile", userId, imageUrl.key);
+    const data = { userId, imageUrl, referenceId: req.referenceId };
+    const job = await addMediaJob(
+      profilePictureUploadQueue, userId, "profile-picture", data, options,
+    );
+    res.status(202).json({ jobId: job.id });
   } catch (error) {
-    console.error("Error uploading profile picture:", error);
+    console.error("Error uploading profile picture", { code: error.code });
     res.status(500).json({ error: "Failed to upload profile picture" });
   }
 });
@@ -200,25 +158,9 @@ router.get(
   authenticateToken,
   async (req, res) => {
     try {
-      const job = await profilePictureUploadQueue.getJob(req.params.jobId);
-      if (!job || String(job.data.userId) !== String(req.user.id)) {
-        return res.status(404).json({ error: "Upload job not found" });
-      }
-      const state = await job.getState();
-
-      const response = {
-        id: job.id,
-        state,
-        attemptsMade: job.attemptsMade,
-        progress: job._progress,
-        result: job.returnvalue,
-        ...(state === "failed"
-          ? publicUploadFailure(job.data.failure || job.failedReason)
-          : {}),
-        referenceId: job.data.referenceId || req.referenceId,
-      };
-
-      res.json(response);
+      const status = await getOwnedJobStatus(profilePictureUploadQueue, req.params.jobId, req.user.id);
+      if (!status) return res.status(404).json({ error: "Upload job not found" });
+      res.json(uploadStatus(status, req.referenceId));
     } catch (error) {
       res.status(500).json({ error: "Failed to get status" });
     }

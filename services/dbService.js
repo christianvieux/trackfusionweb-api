@@ -1,61 +1,38 @@
-// env
-import dotenv from "dotenv";
-dotenv.config();
-// Postgres client
 import { Pool } from "pg";
 
 const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    // ssl: {
-    //     rejectUnauthorized: false, // for Fly.io self-signed certs
-    // },
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 3000,
 });
 
-// Add connection error handling
-pool.on('error', (err) => {
-    console.error('Unexpected error on idle client', err.stack);
+pool.on("error", (error) => {
+  console.error("Unexpected error on idle database connection", { code: error.code });
 });
 
-export async function verifyDatabaseConnection() {
-    const client = await pool.connect();
-    try {
-        await client.query('SELECT 1');
-    } finally {
-        client.release();
-    }
-}
-
-export async function queryToDatabase(text, params = []) {
-    const start = Date.now();
-    try {
-        const res = await pool.query(text, params);
-        const duration = Date.now() - start;
-        // console.log("executed query", { text, duration, rows: res.rowCount });
-        return res;
-    } catch (err) {
-        console.error("Database query error:", {
-            text,
-            error: err.message,
-            code: err.code
-        });
-        throw err;
-    }
+export function queryToDatabase(text, params = []) {
+  return pool.query(text, params);
 }
 
 export async function withTransaction(callback) {
-    const client = await pool.connect();
-
+  const client = await pool.connect();
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    const result = await callback((text, params = []) => client.query(text, params));
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
     try {
-        await client.query('BEGIN');
-        const result = await callback((text, params = []) => client.query(text, params));
-        await client.query('COMMIT');
-        return result;
-    } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-    } finally {
-        client.release();
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      // A client with unknown transaction state must not return to the pool.
+      releaseError = rollbackError;
+      console.error("Database rollback failed", { code: rollbackError.code });
     }
+    throw error;
+  } finally {
+    client.release(releaseError);
+  }
 }
 
 export default pool;

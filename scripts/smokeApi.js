@@ -6,6 +6,8 @@ const baseUrl =
   process.env.API_BASE_URL ||
   `http://127.0.0.1:${process.env.LOCAL_API_PORT || process.env.PORT || 8081}`;
 
+const apiBasePath = process.env.API_BASE_PATH || "";
+
 const checks = [
   { path: "/health", validate: (body) => body.status === "healthy" },
   { path: "/auth/session", validate: (body) => "user" in body },
@@ -17,7 +19,8 @@ const checks = [
 ];
 
 for (const check of checks) {
-  const response = await fetch(`${baseUrl}${check.path}`);
+  const prefix = check.path === "/health" ? "" : apiBasePath;
+  const response = await fetch(`${baseUrl}${prefix}${check.path}`);
   const body = await response.json();
 
   if (!response.ok || !check.validate(body)) {

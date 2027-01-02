@@ -1,19 +1,12 @@
-// controllers/otpController.js
-import {
-  isOtpCooldownActive,
-} from "../utils/otpUtils.js";
+import { isOtpCooldownActive } from "../services/otpService.js";
 import {
   startRegistration,
   verifyRegistration,
 } from "../services/registrationService.js";
 import Joi from "joi";
+import { emailRequestSchema } from "../utils/validationsUtils.js";
 
-const otpIdentitySchema = Joi.object({
-  email: Joi.string().trim().lowercase().email().required().messages({
-    "string.empty": "Email is required",
-    "string.email": "Enter a valid email address",
-    "any.required": "Email is required",
-  }),
+const otpIdentitySchema = emailRequestSchema.keys({
   purpose: Joi.string().valid("registration").required(),
 });
 
@@ -49,6 +42,7 @@ export async function generateOtp(req, res) {
     console.error("Unable to generate verification code", {
       code: error.code || "OTP_GENERATION_FAILED",
     });
+    if (error.code === "INVALID_EMAIL") return res.status(400).json({ error: error.message });
     if (error.code === "OTP_RATE_LIMITED") {
       return res.status(429).json({ error: error.message });
     }
@@ -79,7 +73,7 @@ export async function verifyOtp(req, res) {
     console.error("Unable to verify code", {
       code: error.code || "OTP_VERIFICATION_FAILED",
     });
-    if (error.code === "INVALID_OTP") {
+    if (error.code === "INVALID_OTP" || error.code === "INVALID_EMAIL") {
       return res.status(400).json({ error: error.message });
     }
     res.status(500).json({ error: "Internal server error" });

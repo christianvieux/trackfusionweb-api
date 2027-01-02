@@ -146,6 +146,90 @@ The API does not have a visual home page. Opening only the API address may show
 `Cannot GET /`; that is normal. Use `/health`, connect the TrackFusionWeb App,
 or request another endpoint.
 
+## Run the container behind a gateway
+
+The image runs as UID and GID 10001. Use `GET /health` for readiness. It returns
+HTTP 200 after PostgreSQL and Redis respond and HTTP 503 when either is
+unavailable. Set `API_BASE_PATH` to a single path segment such as `/app` if the
+gateway retains an API prefix. The health endpoint stays at `/health`.
+
+Configure `DATABASE_URL` and `REDIS_URL` for the service network. For a remote
+production database, set `PRIVATE_DATABASE_HOST` to the exact database hostname
+and include `sslmode=verify-full` in `DATABASE_URL`. Use `sslrootcert` with the path
+to a trusted CA if the database uses a private CA. Production keeps the existing
+database name, role, password, and port requirements. Use `rediss://` when Redis
+requires TLS. Session and Bull connections use the same Redis URL. Retain Redis
+persistence for pending jobs and keep its memory policy from evicting queue state.
+
+The server can read `DATABASE_URL_FILE`, `REDIS_URL_FILE`, `SESSION_SECRET_FILE`,
+`JWT_SECRET_FILE`, and `RESEND_API_KEY_FILE` if the corresponding environment
+variable is unset. Apply the database schema before starting the server. The
+database init and verification commands also accept `DATABASE_URL_FILE`.
+For a short forwarding deadline, allow time for application work in addition to
+email delivery. `EMAIL_DELIVERY_TIMEOUT_MS` can bound the Resend request between
+500 and 10000 milliseconds. The default is 10000.
+
+Supply writable scratch for media downloads and the Python cache. For a
+disk-backed Linux container, set `AUDIO_ANALYSIS_SCRATCH_DIR` to a writable,
+size-limited mount and point `NUMBA_CACHE_DIR` outside its reserved
+`trackfusion-analysis` subdirectory. The API owns that subdirectory, creates
+one workspace per attempt, and reclaims abandoned job directories on startup
+while holding an exclusive `flock`. Allow space for the configured maximum
+audio size, concurrent analysis jobs, and any separately mounted cache or
+upload scratch. Without the setting, analysis uses the OS temporary directory.
+
+`AUDIO_ANALYSIS_CONCURRENCY` defaults to 1. Use 0 to submit and serve status
+without processing analysis. Run one analysis worker instance per hosted
+queue with concurrency 1. The setting is per worker process. Separate upload,
+artwork, and legacy queues can still run while analysis is active.
+
+The analyzers compute spectral features in blocks and keep track-wide tempo,
+tuning, and key statistics. `AUDIO_ANALYSIS_SAMPLE_RATE` optionally resamples
+the signal used for analysis. The default is the source sample rate. Resampling
+can change the reported BPM or key. Uploads and playback use the original audio.
+Run `venv/bin/python python/scripts/test_analysis_features.py` to compare
+blocked features with the whole-file librosa operations on generated test signals.
+
+The container handles SIGTERM by closing
+HTTP and pausing its local Bull workers, then allowing active jobs to finish
+before closing the queues, Redis, and PostgreSQL. Allow 30 seconds for the
+container to stop. Pending or interrupted Bull jobs need Redis state and their
+staging files to recover.
+
+Keep PostgreSQL and Redis volumes separate from the API image and scratch
+directory. Local Compose persists PostgreSQL in `postgres_data` and Redis in
+`redis_data`, with Redis AOF enabled. For a hosted deployment, mount persistent
+storage at the dependency data directories and keep the dependencies running
+independently of API activations. Keep Redis queues and sessions across API
+restarts, use a no-eviction policy, and budget space and memory for AOF rewrites.
+Plan PostgreSQL backups and test restores before moving database ownership.
+
+A gateway can opt into the local queue check with `ENABLE_SHUTDOWN_CHECK=true`.
+Run `/phm-hooks/check-shutdown` as the service user after closing gateway
+admission. It returns 0 for empty queues, 10 for pending or active work, and
+1 when it cannot check. Direct uploads go to object storage independently of
+the API. Cleanup for staging objects that never reach a worker belongs in the
+object store, with expiry longer than the upload URL and queue recovery window.
+
+### Credentialed gateway routing
+
+Set `ALLOWED_BROWSER_ORIGINS` to the exact comma-separated browser
+origins permitted by the gateway. Set `FRONTEND_URL` to the App origin
+used for account links.
+
+For PHM, configure `SESSION_COOKIE_NAME=__Host-sessionId` and
+`JWT_COOKIE_NAME=__Host-token`. Set `COOKIE_SECURE=true` and
+`COOKIE_SAME_SITE=lax` and leave `COOKIE_DOMAIN` unset. Use the same cookie
+names in the gateway allowlist. Browsers will sign in again when the API
+hostname or cookie names change. Standalone uses root-level API routes and
+the `sessionId` and `token` cookies by default.
+
+For local HTTPS proxy tests with a native API bound to loopback,
+`TRUST_LOOPBACK_PROXY=true` allows Express to detect HTTPS at the proxy.
+Set `API_BASE_URL` to the local gateway origin and `API_BROWSER_ORIGIN` to
+the allowed App origin when running `npm run registration:verify`
+through that gateway.
+
 ## Local URLs and configuration
 
 The addresses in this table assume `.env` still has its example values.
@@ -228,6 +312,56 @@ Run these commands from the API folder.
 > **Data reset — use with care:** `docker compose down -v` stops the project
 > and permanently deletes its local database, uploaded files, and captured
 > emails. Most people should use `docker compose down` instead.
+
+## Installing on retained databases
+
+Provision a PostgreSQL database named `trackfusionweb_db` with separate login
+roles for schema ownership and application access. With a local administrative
+connection and protected provisioning credentials,
+`scripts/provisionManagedDatabase.sql` creates these roles and the database.
+Use `psql -X -v ON_ERROR_STOP=1` with the script and supply
+`TRACKFUSION_SCHEMA_PASSWORD` and `TRACKFUSION_RUNTIME_PASSWORD` privately.
+Run `npm run db:init -- --managed` in a separate maintenance process with
+`DATABASE_URL_FILE` referring to the schema-owner connection. The initializer
+locks the database and applies schema changes and runtime grants in one
+transaction. Retry the same initialization after an interrupted transaction.
+Use the same maintenance process for later schema changes after stopping API
+consumers.
+
+At runtime use the `trackfusionweb` login and set `REQUIRE_MANAGED_SCHEMA=true`.
+The API then checks schema migrations and runtime privileges before listening.
+The schema-owner connection belongs in the maintenance environment.
+
+## Media cleanup
+
+Track and profile changes enqueue cleanup before committing the change.
+The worker checks the database references, recoverable jobs, and the
+recorded object identity before sending a conditional delete. It binds the
+job to the storage target where it was created. Use persistent Redis with
+an AOF and `noeviction` so pending and failed jobs survive restarts. The
+worker retries up to 12 times at one-hour intervals while the API runs.
+Review unresolved jobs with `node scripts/reconcileMedia.js --failures`.
+
+Each issued upload URL also schedules one staging check after 24 hours.
+A job that still needs the object defers cleanup. Keep original storage
+keys and leave the periodic cleanup of any legacy data to the scoped
+operator workflow.
+
+Use `node scripts/reconcileMedia.js --user 123` to review one account's
+unreferenced media and `node scripts/reconcileMedia.js --user 123 --execute`
+to submit confirmed candidates to the same durable worker. Dry-run is the
+default. The command checks at most one page per original media folder
+and queues at most 100 objects per execution. It holds candidates under
+24 hours old or while media jobs may still need them. Pause new writes
+while confirming candidates. The worker rechecks references and identity
+after enqueueing, so a candidate report or job ID is not a deletion receipt.
+Keep the report private. Verify that the storage provider enforces
+conditional deletes before enabling the worker, and fence out-of-band
+writes when reconciling a shared bucket. The S3-compatible rehearsal
+checks the provider's behavior on a mismatched ETag.
+
+The API has no account-deletion endpoint. After an independently authorized
+account removal, the same command can review and reconcile its media.
 
 ## Troubleshooting
 
@@ -371,6 +505,32 @@ Artwork must be at least 64 × 64 pixels and is rejected above the worker's
 40-megapixel decode ceiling. The API checks trusted object metadata again before
 queueing and processing; deterministic validation failures are not retried.
 
+## Finding your way through the API
+
+Start with [index.js](index.js) for startup and shutdown. It checks the
+configuration and connects to PostgreSQL and Redis before loading
+[app.js](app.js). To trace a request, find its URL prefix in `app.js`, then
+open the matching file in [routes/](routes/). The order of the middleware
+determines which checks run before the handler.
+
+| If you need to change | Start here |
+| --- | --- |
+| Login, cookies or session rotation | [Auth controller](controllers/authController.js) and [authentication middleware](middlewares/authMiddleware.js) |
+| Verification codes and registration grants | [OTP service](services/otpService.js) and [registration service](services/registrationService.js) |
+| Password reset links and password changes | [Password service](services/passwordService.js) |
+| Track visibility, favorites or pagination | [Individual tracks](services/trackService.js) and [track collections](services/trackCollectionService.js) |
+| Upload limits or request fields | [Upload constraints](utils/uploadConstraints.js) and [track request schemas](utils/trackUploadRequest.js) |
+| Job IDs, retries or upload failure messages | [Upload job policy](queue/uploadJobPolicy.js) |
+| Tempo and key analysis | [Analysis worker](queue/audioAnalysisQueue.js) and [Python analysis functions](python/scripts/analysis_features.py) |
+
+For example, a track upload crosses several files. The [signing route](routes/awsRoutes.js)
+issues a URL for a temporary object. After the browser uploads it, the
+[upload route](routes/uploadRoutes.js) checks ownership and size and queues
+the job. The [worker](queue/uploadQueue.js) validates the downloaded bytes.
+[Finalization](services/uploadFinalization.js) checks for a previous attempt
+under the same owner lock used by [cleanup](services/mediaCleanup.js).
+That second lookup matters if another worker saved the track during validation.
+
 ## Tests and project checks
 
 > This section is for contributors. You do not need these commands just to run
@@ -389,6 +549,16 @@ docker compose exec -T api node scripts/verifyDatabase.js
 | `npm test -- --runInBand` | Runs the automated tests one at a time |
 | `npm run smoke` | Makes safe requests to the API at `LOCAL_API_PORT` to confirm it responds correctly |
 | `verifyDatabase.js` | Confirms that the local database has the expected structure |
+
+JavaScript tests sit beside the modules they cover. With the Python
+dependencies installed, run `venv/bin/python -m unittest discover -s python/scripts`
+for the analyzer and conversion tests.
+
+For a local end-to-end check, run `npm run registration:verify` against a
+disposable development stack with Mailpit and FFmpeg available. The script
+creates accounts, uploads media, and submits feedback. It also exercises
+password resets, session rotation, and privacy changes. These checks share
+browser cookies and run in order.
 
 GitHub Actions also runs the test suite, dependency audit, database checks,
 Docker build, and infrastructure checks on pushes and pull requests.

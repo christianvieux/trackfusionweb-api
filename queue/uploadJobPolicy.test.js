@@ -1,4 +1,9 @@
-import { buildUploadJobOptions, isFinalJobAttempt } from "./uploadJobPolicy.js";
+import {
+  buildAnalysisJobOptions,
+  buildUploadJobOptions,
+  classifyUploadFailure,
+  publicUploadFailure,
+} from "./uploadJobPolicy.js";
 
 test("deduplicates retries for the same user upload key", () => {
   const first = buildUploadJobOptions("track", 42, "uploads/42/example.wav");
@@ -26,8 +31,47 @@ test("does not change the blocked profile-picture compatibility queue", () => {
   expect(options).not.toHaveProperty("removeOnFail");
 });
 
-test("retains staging data until the final failed attempt", () => {
-  expect(isFinalJobAttempt({ attemptsMade: 0, opts: { attempts: 3 } })).toBe(false);
-  expect(isFinalJobAttempt({ attemptsMade: 1, opts: { attempts: 3 } })).toBe(false);
-  expect(isFinalJobAttempt({ attemptsMade: 2, opts: { attempts: 3 } })).toBe(true);
+test("keeps the analysis job ID and retry policy for previously submitted audio", () => {
+  const options = buildAnalysisJobOptions(7, "uploads/7/demo.wav", "50-100");
+  expect(options).toMatchObject({
+    jobId: "analysis-c6933f5fa1612b609641a32147993474",
+    attempts: 2,
+    backoff: 1000,
+    removeOnComplete: { count: 1000 },
+    removeOnFail: { count: 5000 },
+  });
+  const differentRange = buildAnalysisJobOptions(7, "uploads/7/demo.wav", "75-150");
+  expect(differentRange.jobId).not.toBe(options.jobId);
+});
+
+test("maps worker details to safe client errors", () => {
+  expect(classifyUploadFailure("Failed to validate audio file: corrupt atom")).toEqual({
+    code: "INVALID_AUDIO",
+    error: "We couldn't read this audio file. Try another supported file.",
+    permanent: true,
+  });
+  expect(classifyUploadFailure("ECONNRESET storage.internal.local")).toEqual({
+    code: "PROCESSING_FAILED",
+    error: "We couldn't process this track. Please try again.",
+    permanent: false,
+  });
+});
+
+test("serializes only safe worker failure fields", () => {
+  expect(publicUploadFailure({
+    code: "PROCESSING_FAILED",
+    error: "We couldn't process this track. Please try again.",
+    permanent: false,
+    stack: "private stack",
+  })).toEqual({
+    code: "PROCESSING_FAILED",
+    error: "We couldn't process this track. Please try again.",
+  });
+});
+
+test("maps a legacy failure message without disclosing storage details", () => {
+  expect(publicUploadFailure("Upload file not found: private/file.wav")).toEqual({
+    code: "UPLOAD_EXPIRED",
+    error: "The temporary upload expired. Select the files and try again.",
+  });
 });

@@ -86,3 +86,13 @@ test("allows configured LAN origins with custom development ports", async () => 
     code: "CORS_ORIGIN_DENIED",
   });
 });
+
+test("uses the explicit allowlist without implicitly adding the frontend URL", async () => {
+  process.env.ALLOWED_BROWSER_ORIGINS = "https://approved.example";
+  const { corsOptions } = await import("./corsOptions.js");
+  for (const origin of ["https://www.trackfusionweb.com", "https://approved.example/"]) {
+    const callback = jest.fn();
+    corsOptions.origin(origin, callback);
+    expect(callback.mock.calls[0][0]).toMatchObject({ status: 403 });
+  }
+});

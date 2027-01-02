@@ -10,11 +10,13 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { createWriteStream } from "fs";
-import { promises as fsPromises } from "fs";
+import { createWriteStream, promises as fsPromises } from "node:fs";
 import os from "os";
 import path from "path";
-import { Readable } from "stream";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { randomUUID } from "node:crypto";
+import { resolveStorageConfig } from "../utils/storageConfig.js";
 import { resolveStorageBrowserOrigins } from "../utils/browserOrigins.js";
 
 const FileConfig = {
@@ -22,77 +24,11 @@ const FileConfig = {
     generateKey: (userId, fileId, fileName) =>
       `tracks/${userId}/${fileId}-${fileName}`,
   },
-  TRACK_COVER: {
-    generateKey: (userId, fileId, fileName) =>
-      `covers/${userId}/${fileId}-${fileName}`,
-  },
   PROFILE_PICTURE: {
     generateKey: (userId, fileId, fileName) =>
       `profiles/${userId}/${fileName}`,
   },
-  ALBUM_COVER: {
-    generateKey: (userId, fileId, fileName) =>
-      `albums/${userId}/${fileId}-${fileName}`,
-  },
 };
-
-function requiredValue(environment, name) {
-  const value = environment[name]?.trim();
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
-  return value;
-}
-
-function normalizeEndpoint(value, name) {
-  let endpoint;
-  try {
-    endpoint = new URL(value);
-  } catch {
-    throw new Error(`${name} must be a valid HTTP(S) URL`);
-  }
-  if (!["http:", "https:"].includes(endpoint.protocol)) {
-    throw new Error(`${name} must be a valid HTTP(S) URL`);
-  }
-  endpoint.pathname = endpoint.pathname.replace(/\/$/, "");
-  return endpoint.toString().replace(/\/$/, "");
-}
-
-export function resolveStorageConfig(environment = process.env) {
-  const provider = requiredValue(environment, "STORAGE_PROVIDER");
-  if (!["aws-s3", "s3-compatible"].includes(provider)) {
-    throw new Error("STORAGE_PROVIDER must be aws-s3 or s3-compatible");
-  }
-
-  const region =
-    environment.STORAGE_REGION?.trim() || requiredValue(environment, "AWS_REGION");
-  const bucket =
-    environment.STORAGE_BUCKET?.trim() || requiredValue(environment, "AWS_S3_BUCKET");
-
-  if (provider === "aws-s3") {
-    return { provider, region, bucket, forcePathStyle: false };
-  }
-
-  const endpoint = normalizeEndpoint(
-    requiredValue(environment, "STORAGE_ENDPOINT"),
-    "STORAGE_ENDPOINT",
-  );
-  const publicEndpoint = normalizeEndpoint(
-    requiredValue(environment, "STORAGE_PUBLIC_ENDPOINT"),
-    "STORAGE_PUBLIC_ENDPOINT",
-  );
-
-  return {
-    provider,
-    region,
-    bucket,
-    endpoint,
-    publicEndpoint,
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: requiredValue(environment, "STORAGE_ACCESS_KEY_ID"),
-      secretAccessKey: requiredValue(environment, "STORAGE_SECRET_ACCESS_KEY"),
-    },
-  };
-}
 
 function clientOptions(config, endpoint) {
   const options = {
@@ -104,6 +40,11 @@ function clientOptions(config, endpoint) {
   if (endpoint) options.endpoint = endpoint;
   if (config.credentials) options.credentials = config.credentials;
   return options;
+}
+
+// Recovery must recognize the same cover key even before the track row exists.
+export function trackCoverKey(userId, jobId) {
+  return `covers/${userId}/${jobId}-cover.webp`;
 }
 
 export class S3Service {
@@ -159,11 +100,6 @@ export class S3Service {
     return { key, uploadUrl, publicUrl: key };
   }
 
-  getPublicUrl(key) {
-    if (!key) throw new Error("Key is required");
-    return key;
-  }
-
   getKeyFromPublicUrl(reference) {
     if (!reference) throw new Error("Storage object reference is required");
     if (!reference.includes("://")) return reference.replace(/^\/+/, "");
@@ -176,34 +112,46 @@ export class S3Service {
     return key;
   }
 
-  async downloadToTemp(key) {
+  async downloadToTemp(key, { directory = os.tmpdir(), maxBytes, media = "Audio" }) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Missing download limit");
     let tempFilePath = null;
     try {
+      const signal = AbortSignal.timeout(120_000);
       const response = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: signal },
       );
-      tempFilePath = path.join(
-        os.tmpdir(),
-        `storage_${Date.now()}_${path.basename(key)}`,
-      );
+      tempFilePath = path.join(directory, `storage_${randomUUID()}${path.extname(path.basename(key))}`);
+      const body = response.Body instanceof Readable
+        ? response.Body
+        : Readable.fromWeb(response.Body.transformToWebStream());
 
-      if (response.Body instanceof Readable) {
-        await this._streamToFile(response.Body, tempFilePath);
-      } else {
-        await fsPromises.writeFile(
-          tempFilePath,
-          await response.Body.transformToByteArray(),
-        );
+      const tooLarge = `${media} file size exceeds the configured limit`;
+      if (response.ContentLength > maxBytes) {
+        body.destroy();
+        throw new Error(tooLarge);
       }
-
-      return {
-        filePath: tempFilePath,
-        contentType: response.ContentType,
-        metadata: response.Metadata,
-      };
+      let bytes = 0;
+      const limit = new Transform({
+        transform(chunk, _encoding, done) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) return done(new Error(tooLarge));
+          done(null, chunk);
+        },
+      });
+      const destination = createWriteStream(tempFilePath, { mode: 0o600, flags: "wx" });
+      await pipeline(body, limit, destination, { signal });
+      if (!bytes) throw new Error(`Invalid ${media.toLowerCase()} file: file is empty`);
+      if (response.ContentLength != null && bytes !== response.ContentLength) {
+        throw new Error("Incomplete storage download");
+      }
+      return { filePath: tempFilePath, etag: response.ETag };
     } catch (error) {
       if (tempFilePath) await fsPromises.unlink(tempFilePath).catch(() => {});
-      throw new Error(`Failed to download file: ${error.message}`);
+      if (error.name === "NoSuchKey" || error.$metadata?.httpStatusCode === 404) {
+        throw new Error("Upload file not found", { cause: error });
+      }
+      throw new Error(`Failed to download file: ${error.message}`, { cause: error });
     }
   }
 
@@ -216,34 +164,39 @@ export class S3Service {
           Body: await fsPromises.readFile(localFilePath),
           ContentType: contentType,
         }),
+        { abortSignal: AbortSignal.timeout(60_000) },
       );
-      return this.getPublicUrl(key);
+      return key;
     } catch (error) {
       throw new Error(`Failed to upload file: ${error.message}`);
     }
   }
 
-  async deleteFile(key) {
+  async deleteFile(key, signal = AbortSignal.timeout(5000), etag) {
     try {
       await this.client.send(
-        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: etag }),
+        { abortSignal: signal },
       );
       return true;
     } catch (error) {
-      throw new Error(`Failed to delete file: ${error.message}`);
+      throw new Error(`Failed to delete file: ${error.message}`, { cause: error });
     }
   }
 
-  async getMetadata(key) {
+  async getMetadata(key, signal = AbortSignal.timeout(5000)) {
     try {
       const response = await this.client.send(
         new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: signal },
       );
       return {
         exists: true,
         contentType: response.ContentType,
         contentLength: response.ContentLength,
         lastModified: response.LastModified,
+        etag: response.ETag,
+        versionId: response.VersionId,
         metadata: response.Metadata,
       };
     } catch (error) {
@@ -256,7 +209,7 @@ export class S3Service {
 
   generateKey(folder, userId, fileName) {
     const sanitizedFileName = path.basename(fileName).replace(/[^a-zA-Z0-9.-]/g, "_");
-    return `${folder}/${userId}/${Date.now()}-${sanitizedFileName}`;
+    return `${folder}/${userId}/${randomUUID()}-${sanitizedFileName}`;
   }
 
   async testConnection() {
@@ -306,67 +259,31 @@ export class S3Service {
     }
   }
 
-  async _streamToFile(stream, filePath) {
-    return new Promise((resolve, reject) => {
-      const writeStream = createWriteStream(filePath);
-      stream.pipe(writeStream).on("finish", resolve).on("error", reject);
-      writeStream.on("error", (error) => {
-        stream.destroy();
-        reject(error);
-      });
-    });
+  async copyValidatedUpload(sourceKey, destinationKey, etag) {
+    if (!etag) throw new Error("Missing validated upload identity");
+    // A presigned PUT can replace staging while the worker validates its copy.
+    // On a mismatch the job must retry the download and validation together.
+    await this.client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        CopySource: `${this.bucket}/${sourceKey}`,
+        CopySourceIfMatch: etag,
+        Key: destinationKey,
+      }),
+      { abortSignal: AbortSignal.timeout(60_000) },
+    );
   }
 
-  async copyFile(sourceKey, destinationKey) {
-    try {
-      await this.client.send(
-        new CopyObjectCommand({
-          Bucket: this.bucket,
-          CopySource: `${this.bucket}/${sourceKey}`,
-          Key: destinationKey,
-        }),
-      );
-      return this.getPublicUrl(destinationKey);
-    } catch (error) {
-      throw new Error(`Failed to copy file: ${error.message}`);
-    }
-  }
-
-  async finalizeUpload(uploadKey, userId, fileType, fileId = null) {
-    const fileInfo = await this.getMetadata(uploadKey);
-    if (!fileInfo.exists) throw new Error("Upload file not found");
-
+  finalUploadKey(uploadKey, userId, fileType, fileId = null) {
     const config = FileConfig[fileType];
     if (!config) throw new Error(`Unsupported file type: ${fileType}`);
-
-    const fileName = uploadKey.split("/").pop();
-    const destinationKey = config.generateKey(userId, fileId, fileName);
-    // Keep the staging object until the surrounding job commits its database
-    // changes. This makes Bull retries durable instead of losing their source.
-    const finalReference = await this.copyFile(uploadKey, destinationKey);
-    return { key: destinationKey, url: finalReference, metadata: fileInfo };
+    return config.generateKey(userId, fileId, uploadKey.split("/").pop());
   }
 
-  finalizeTrackUpload(uploadKey, userId, trackId) {
-    return this.finalizeUpload(uploadKey, userId, "TRACK", trackId);
-  }
-
-  finalizeProfilePictureUpload(uploadKey, userId) {
-    return this.finalizeUpload(uploadKey, userId, "PROFILE_PICTURE");
-  }
-
-  finalizeCoverArtUpload(uploadKey, userId, trackId) {
-    return this.finalizeUpload(uploadKey, userId, "TRACK_COVER", trackId);
-  }
-
-  async uploadProcessedCover(localFilePath, userId, trackId) {
-    const destinationKey = `covers/${userId}/${trackId}-${Date.now()}-cover.webp`;
+  async uploadProcessedCover(localFilePath, userId, jobId) {
+    const destinationKey = trackCoverKey(userId, jobId);
     const url = await this.uploadFile(localFilePath, destinationKey, "image/webp");
     return { key: destinationKey, url };
-  }
-
-  finalizeAlbumCoverUpload(uploadKey, userId, albumId) {
-    return this.finalizeUpload(uploadKey, userId, "ALBUM_COVER", albumId);
   }
 
   async generateSecureUrl(keyOrReference, expiresIn = 3600) {
@@ -374,15 +291,13 @@ export class S3Service {
     const command = new GetObjectCommand({ Bucket: this.bucket, Key: key });
     return getSignedUrl(this.signingClient, command, { expiresIn });
   }
-
-  getTrackPlaybackUrl(trackReference, expiresIn = 3600) {
-    if (!trackReference) throw new Error("Track reference is required");
-    return this.generateSecureUrl(trackReference, expiresIn);
-  }
 }
 
 export function belongsToUserUpload(key, userId) {
-  return typeof key === "string" && key.startsWith(`uploads/${userId}/`);
+  const prefix = `uploads/${userId}/`;
+  if (typeof key !== "string" || !key.startsWith(prefix)) return false;
+  const name = key.slice(prefix.length);
+  return name !== "." && name !== ".." && /^[a-zA-Z0-9._-]{1,292}$/.test(name);
 }
 
 let defaultService;

@@ -1,13 +1,8 @@
 // corsOptions.js
 
-import {
-  parseBrowserOrigin,
-  resolveAllowedBrowserOrigins,
-} from '../utils/browserOrigins.js';
+import { resolveAllowedBrowserOrigins } from '../utils/browserOrigins.js';
 
 const allowedOrigins = resolveAllowedBrowserOrigins();
-
-console.log('Allowed Origins:', allowedOrigins);
 
 const corsOptions = {
   origin: function(origin, callback) {
@@ -16,17 +11,9 @@ const corsOptions = {
       return callback(null, true);
     }
 
-    let normalizedOrigin;
-    try {
-      normalizedOrigin = parseBrowserOrigin('Origin', origin).origin;
-    } catch {
-      normalizedOrigin = origin;
-    }
-
-    if (allowedOrigins.includes(normalizedOrigin)) {
+    if (allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      console.log(`CORS blocked origin: ${normalizedOrigin}`);
       const error = new Error('Origin not allowed by CORS');
       error.status = 403;
       error.code = 'CORS_ORIGIN_DENIED';

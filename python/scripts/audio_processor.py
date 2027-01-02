@@ -1,4 +1,5 @@
-# python/scripts/audio_processor.py
+"""Standalone URL analysis. The upload worker calls the two analyzers directly."""
+
 import yt_dlp
 import sys
 import json
@@ -6,6 +7,7 @@ import shutil
 
 from bpm_analyzer import analyze_bpm
 from key_analyzer import analyze_key
+
 
 def download_audio(url):
     ydl_opts = {
@@ -25,11 +27,12 @@ def download_audio(url):
         audio_file = ydl.prepare_filename(info_dict).replace('.webm', '.mp3')
     return audio_file
 
+
 def analyze_audio(file_path):
     return analyze_bpm(file_path), analyze_key(file_path)
 
+
 def process_audio(url):
-    # Your audio processing logic here
     audio_file = download_audio(url)
     tempo, key = analyze_audio(audio_file)
     result = {
@@ -38,8 +41,9 @@ def process_audio(url):
     }
     return result
 
+
 if __name__ == "__main__":
     url = sys.argv[1]
     result = process_audio(url)
-    
+
     print(json.dumps(result))

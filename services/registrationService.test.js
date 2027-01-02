@@ -1,3 +1,4 @@
+const mockQuery = jest.fn();
 const mockWithTransaction = jest.fn();
 const mockGenerateOtpCode = jest.fn();
 const mockConsumeOtpCodeWithQuery = jest.fn();
@@ -5,9 +6,10 @@ const mockHashPassword = jest.fn();
 const mockIsEmailValid = jest.fn();
 
 jest.mock("./dbService.js", () => ({
+  queryToDatabase: (...args) => mockQuery(...args),
   withTransaction: (...args) => mockWithTransaction(...args),
 }));
-jest.mock("../utils/otpUtils.js", () => ({
+jest.mock("./otpService.js", () => ({
   generateOtpCode: (...args) => mockGenerateOtpCode(...args),
   consumeOtpCodeWithQuery: (...args) => mockConsumeOtpCodeWithQuery(...args),
 }));
@@ -32,8 +34,7 @@ beforeEach(() => {
 });
 
 test("starts registration for a normalized, unregistered email", async () => {
-  const query = jest.fn().mockResolvedValue({ rows: [] });
-  mockWithTransaction.mockImplementation((callback) => callback(query));
+  mockQuery.mockResolvedValue({ rows: [] });
   mockGenerateOtpCode.mockResolvedValue("123456");
 
   const result = await startRegistration("  Listener@Example.COM ");
@@ -47,8 +48,7 @@ test("starts registration for a normalized, unregistered email", async () => {
 });
 
 test("returns the same start response for an existing email without sending", async () => {
-  const query = jest.fn().mockResolvedValue({ rows: [{ exists: true }] });
-  mockWithTransaction.mockImplementation((callback) => callback(query));
+  mockQuery.mockResolvedValue({ rows: [{ exists: true }] });
 
   const result = await startRegistration("listener@example.com");
 
@@ -63,12 +63,12 @@ test("rejects invalid email before creating a registration challenge", async () 
     code: "INVALID_EMAIL",
     message: "Invalid email format",
   });
+  expect(mockQuery).not.toHaveBeenCalled();
   expect(mockWithTransaction).not.toHaveBeenCalled();
 });
 
 test("does not leave a usable registration flow when email delivery fails", async () => {
-  const query = jest.fn().mockResolvedValue({ rows: [] });
-  mockWithTransaction.mockImplementation((callback) => callback(query));
+  mockQuery.mockResolvedValue({ rows: [] });
   mockGenerateOtpCode.mockRejectedValue(
     Object.assign(new Error("delivery failed"), { code: "EMAIL_DELIVERY_FAILED" }),
   );

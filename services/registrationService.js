@@ -1,12 +1,13 @@
 import crypto from "crypto";
 
+import { isEmailRegistered } from "./userService.js";
 import { withTransaction } from "./dbService.js";
 import { isEmailValid, normalizeEmail } from "../utils/emailUtils.js";
 import { hashPassword } from "../utils/passwordUtils.js";
 import {
   consumeOtpCodeWithQuery,
   generateOtpCode,
-} from "../utils/otpUtils.js";
+} from "./otpService.js";
 
 const REGISTRATION_GRANT_EXPIRATION_MINUTES = 15;
 
@@ -32,17 +33,9 @@ async function validateRegistrationEmail(email) {
 export async function startRegistration(email) {
   const normalizedEmail = await validateRegistrationEmail(email);
 
-  const accountExists = await withTransaction(async (query) => {
-    const result = await query(
-      "SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1",
-      [normalizedEmail],
-    );
-    return result.rows.length > 0;
-  });
-
   // Keep this response indistinguishable from a new registration request. The
   // legacy /users/check-email route remains available for the current client.
-  if (!accountExists) {
+  if (!await isEmailRegistered(normalizedEmail)) {
     await generateOtpCode(normalizedEmail, "registration");
   }
 
@@ -64,6 +57,8 @@ export async function verifyRegistration(email, otpCode) {
       otpCode,
       "registration",
     );
+    // Return the rejection so the transaction commits the failed attempt.
+    // Throwing here would roll it back and allow unlimited guesses.
     if (!otpResult.isValid) return otpResult;
 
     await query(
@@ -123,11 +118,7 @@ export async function completeRegistration({
       );
     }
 
-    const existingEmail = await query(
-      "SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1",
-      [normalizedEmail],
-    );
-    if (existingEmail.rows.length > 0) {
+    if (await isEmailRegistered(normalizedEmail, query)) {
       throw registrationError("REGISTRATION_CONFLICT", "Email is already registered");
     }
 

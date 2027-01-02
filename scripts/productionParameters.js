@@ -8,7 +8,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
-  unlinkSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -191,26 +191,23 @@ export function writePrivateFileAtomically(destination, content) {
     destinationDirectory,
     `.${basename(destination)}.${process.pid}.${randomBytes(8).toString("hex")}`,
   );
-  let descriptor;
+  // Only clean up a file that this process successfully created.
+  const descriptor = openSync(
+    temporary,
+    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+    0o600,
+  );
   try {
-    descriptor = openSync(
-      temporary,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-      0o600,
-    );
-    writeFileSync(descriptor, content, "utf8");
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = undefined;
+    try {
+      writeFileSync(descriptor, content, "utf8");
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
     chmodSync(temporary, 0o600);
     linkSync(temporary, destination);
   } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-    try {
-      unlinkSync(temporary);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
+    rmSync(temporary, { force: true });
   }
 }
 

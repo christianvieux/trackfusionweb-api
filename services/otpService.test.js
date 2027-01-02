@@ -4,11 +4,11 @@ const mockQueryToDatabase = jest.fn();
 const mockWithTransaction = jest.fn();
 const mockSendVerificationEmail = jest.fn();
 
-jest.mock("../services/dbService.js", () => ({
+jest.mock("./dbService.js", () => ({
   queryToDatabase: (...args) => mockQueryToDatabase(...args),
   withTransaction: (...args) => mockWithTransaction(...args),
 }));
-jest.mock("../services/emailService.js", () => ({
+jest.mock("./emailService.js", () => ({
   sendVerificationEmail: (...args) => mockSendVerificationEmail(...args),
 }));
 
@@ -16,7 +16,7 @@ import {
   consumeOtpCodeWithQuery,
   generateOtpCode,
   isOtpCooldownActive,
-} from "./otpUtils.js";
+} from "./otpService.js";
 
 const originalEnvironment = { ...process.env };
 

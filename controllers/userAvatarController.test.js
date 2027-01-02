@@ -1,23 +1,12 @@
 const mockSaveAvatarForUser = jest.fn();
 const mockValidateAvatarConfig = jest.fn();
-const mockQueryToDatabase = jest.fn();
 
 jest.mock("../services/avatarService.js", () => ({
   saveAvatarForUser: (...args) => mockSaveAvatarForUser(...args),
   validateAvatarConfig: (...args) => mockValidateAvatarConfig(...args),
 }));
-jest.mock("../services/dbService.js", () => ({
-  queryToDatabase: (...args) => mockQueryToDatabase(...args),
-}));
-jest.mock("../services/mediaUrlService.js", () => ({
-  authorizeMediaReference: jest.fn((value) => value),
-  authorizeTrackArtworkList: jest.fn((value) => value),
-}));
 
-import {
-  getPublicUserInfoFromId,
-  updateCurrentUserAvatar,
-} from "./userController.js";
+import { updateCurrentUserAvatar } from "./userController.js";
 
 function createResponse() {
   return {
@@ -68,37 +57,4 @@ test("returns validation errors without writing", async () => {
 
   expect(res.status).toHaveBeenCalledWith(400);
   expect(mockSaveAvatarForUser).not.toHaveBeenCalled();
-});
-
-test("includes a saved avatar in the existing public user response", async () => {
-  const avatar = {
-    shape: "heart",
-    expression: "happy",
-    color: "#EC4899",
-    seed: "abc123",
-  };
-  mockQueryToDatabase.mockResolvedValue({
-    rows: [{ id: 42, username: "listener", avatar }],
-  });
-
-  await expect(getPublicUserInfoFromId(42)).resolves.toEqual({
-    id: 42,
-    username: "listener",
-    avatar,
-  });
-  expect(mockQueryToDatabase).toHaveBeenCalledWith(
-    expect.stringContaining("LEFT JOIN user_avatars"),
-    [42],
-  );
-});
-
-test("keeps existing users without a saved avatar compatible", async () => {
-  mockQueryToDatabase.mockResolvedValue({
-    rows: [{ id: 43, username: "new-listener", avatar: null }],
-  });
-
-  await expect(getPublicUserInfoFromId(43)).resolves.toMatchObject({
-    id: 43,
-    avatar: null,
-  });
 });

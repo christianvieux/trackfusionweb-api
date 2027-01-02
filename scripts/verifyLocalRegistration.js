@@ -486,6 +486,15 @@ async function verifyTrackEditsAndFavorites(track) {
   if (!favorites.payload.some((favorite) => favorite.id === track.id)) {
     throw new Error("Favorited track did not appear in the user's favorites");
   }
+  const firstPage = await apiRequest("/tracks/favorites?paginated=true&page=1&limit=1");
+  assert.equal(firstPage.payload.pageInfo.totalCount, 1);
+  assert.deepEqual(firstPage.payload.tracks.map(item => item.id), [track.id]);
+  assert.equal("total_count" in firstPage.payload.tracks[0], false);
+
+  const pastEnd = await apiRequest("/tracks/favorites?paginated=true&page=2&limit=1");
+  assert.equal(pastEnd.payload.pageInfo.totalCount, 1);
+  assert.deepEqual(pastEnd.payload.tracks, []);
+
   await apiRequest("/tracks/favorites", {
     method: "DELETE",
     body: { trackId: track.id },

@@ -3,6 +3,10 @@ import { queryToDatabase } from "./dbService.js";
 import { authorizeTrackArtworkList } from "./mediaUrlService.js";
 import { encodeTrackCursor, validateTrackPagination } from "../utils/trackPagination.js";
 
+function isFavoritesScope(scope) {
+  return scope === "favorites" || scope === "public-favorites";
+}
+
 function buildScope(scope, userId, values) {
   if (scope === "public") return "NOT tracks.is_private";
 
@@ -17,7 +21,7 @@ function buildScope(scope, userId, values) {
   if (scope === "public-owned") {
     return `tracks.creator_id = ${userParameter} AND NOT tracks.is_private`;
   }
-  if (scope === "favorites" || scope === "public-favorites") {
+  if (isFavoritesScope(scope)) {
     const visible = scope === "favorites"
       ? `(NOT tracks.is_private OR tracks.creator_id = ${userParameter})`
       : "NOT tracks.is_private";
@@ -53,27 +57,13 @@ export async function getTrackCollectionPage({ scope, userId, ...pagination }) {
   if (error) throw error;
   const { limit: pageSize, page: pageNumber } = pageOptions;
 
-  const values = [];
-  const scopeCondition = buildScope(scope, userId, values);
-  let totalCount = null;
-
-  if (pageNumber) {
-    const countResult = await queryToDatabase(
-      `SELECT COUNT(*) AS total_count
-         FROM tracks
-        WHERE ${scopeCondition}`,
-      values,
-    );
-    totalCount = Number(countResult.rows[0]?.total_count || 0);
-  }
-
-  const rows = await fetchPageRows(scopeCondition, values, pageOptions);
+  const { rows, totalCount } = await fetchPageRows(scope, userId, pageOptions);
   const hasNextPage = rows.length > pageSize;
   const pageRows = rows.slice(0, pageSize);
   // The pg Date parser truncates microseconds. Keep the exact database
   // boundary in the opaque cursor without adding fields to the response.
   const tracks = await authorizeTrackArtworkList(
-    pageRows.map(({ cursor_timestamp, ...track }) => track),
+    pageRows.map(({ cursor_timestamp, total_count, ...track }) => track),
   );
 
   const pageInfo = {
@@ -94,10 +84,10 @@ export async function getTrackCollectionPage({ scope, userId, ...pagination }) {
   };
 }
 
-async function fetchPageRows(scopeCondition, scopeValues, pagination) {
+async function fetchPageRows(scope, userId, pagination) {
   const { limit: pageSize, cursor: decodedCursor, page: pageNumber } = pagination;
-  const values = [...scopeValues];
-  const conditions = [scopeCondition];
+  const values = [];
+  const conditions = [buildScope(scope, userId, values)];
   if (decodedCursor) {
     values.push(decodedCursor.createdAt, decodedCursor.id);
     const createdAtParameter = `$${values.length - 1}`;
@@ -107,27 +97,47 @@ async function fetchPageRows(scopeCondition, scopeValues, pagination) {
     conditions.push(`(tracks.created_at, tracks.id) < (${createdAtParameter}, ${idParameter})`);
   }
 
-  // The extra row tells cursor clients whether another page exists.
+  // The extra row tells clients whether another page exists.
   values.push(pageSize + 1);
   const limitParameter = `$${values.length}`;
   let offsetClause = "";
-  if (pageNumber) {
+  if (pageNumber > 1) {
     values.push((pageNumber - 1) * pageSize);
     offsetClause = `OFFSET $${values.length}`;
   }
 
+  // Numbered favorites reuse the same visibility and interaction checks
+  // for the count and the page. Keep only the sort keys in that result.
+  // Other scopes can use separate index scans for the count and the page.
+  const shareFavorites = pageNumber && isFavoritesScope(scope);
+  // The public index also covers both sort keys, so deep offsets can
+  // skip earlier public tracks without reading their full rows.
+  const pageById = shareFavorites || (scope === "public" && pageNumber > 1);
+  const pageSource = pageById
+    ? "page_window JOIN tracks AS page ON page.id = page_window.id"
+    : "page_window AS page";
+
+  // Keep the exact count in the same snapshot, even when the requested
+  // page is empty. Cursor requests never need to count the collection.
+  const totalsJoin = pageNumber
+    ? "RIGHT JOIN (SELECT COUNT(*) AS total_count FROM matching) totals ON TRUE"
+    : "";
+
   // Materialize the page first so PostgreSQL only looks up creators and
   // counts favorites for this window, even on a large collection.
   const { rows } = await queryToDatabase(
-    `WITH page AS MATERIALIZED (
-       SELECT tracks.*
+    `WITH matching AS ${shareFavorites ? "MATERIALIZED" : "NOT MATERIALIZED"} (
+       SELECT ${pageById ? "tracks.id, tracks.created_at" : "tracks.*"}
          FROM tracks
         WHERE ${conditions.join(" AND ")}
-        ORDER BY tracks.created_at DESC, tracks.id DESC
+     ), page_window AS MATERIALIZED (
+       SELECT * FROM matching
+        ORDER BY created_at DESC, id DESC
         LIMIT ${limitParameter}
         ${offsetClause}
      )
      SELECT page.*,
+            ${pageNumber ? "totals.total_count," : ""}
             to_char(page.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp,
             favorite_counts.favorites_count,
             json_build_object(
@@ -135,7 +145,7 @@ async function fetchPageRows(scopeCondition, scopeValues, pagination) {
               'username', creators.username,
               'avatar', ${avatarJsonSql}
             ) AS creator
-       FROM page
+       FROM ${pageSource}
        JOIN users creators ON creators.id = page.creator_id
        LEFT JOIN user_avatars
          ON user_avatars.user_id = creators.id
@@ -145,8 +155,14 @@ async function fetchPageRows(scopeCondition, scopeValues, pagination) {
           WHERE interaction.track_id = page.id
             AND interaction.interaction_type = 'like'
        ) favorite_counts ON TRUE
+       ${totalsJoin}
       ORDER BY page.created_at DESC, page.id DESC`,
     values,
   );
-  return rows;
+  if (!pageNumber) return { rows };
+  // Only the totals side of the join matched for an out-of-range page.
+  return {
+    rows: rows[0].id === null ? [] : rows,
+    totalCount: Number(rows[0].total_count),
+  };
 }
